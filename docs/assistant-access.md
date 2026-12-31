@@ -1,5 +1,7 @@
 # Access for your assistant
 
+For a chat app such as Grok Bot, see [Connect a chat app](chat-apps.md).
+
 An assistant is a program that uses Synauta for you, such as a personal agent
 that plans work and tells you what waits for you. It gets a token of its own,
 with less than your access. An agent that works in a room is something else: it
@@ -28,10 +30,14 @@ one, how to write a goal and follow the work, and what to bring back to you.
 | Program | Where the skill goes |
 | --- | --- |
 | Claude Code | `~/.claude/skills/synauta/`, or below `CLAUDE_CONFIG_DIR` |
-| Codex, OpenCode, OpenClaw | `~/.agents/skills/synauta/`, which they share |
+| Codex, Grok Build, OpenCode, OpenClaw | `~/.agents/skills/synauta/`, which they share |
 | Hermes | `skills/synauta/` in its home folder, and in that of each profile |
 
 For another program, `synauta assistant guide` prints the same text.
+
+Grok Build reads the shared folder also when `GROK_HOME` gives it a folder of its own, so setup
+writes nothing in Grok's folder. It reads Claude Code's skills too; with the same skill in both
+places, it uses the one in the shared folder.
 
 - **One sign-in for all.** The programs on one computer share one assistant sign-in, with
   its name, rooms and permissions. What any of them does has the same name.
@@ -59,8 +65,8 @@ synauta login https://your-synauta.example --assistant --name Hermes
 
 The name signs what the assistant does; without `--name` it is `Assistant`. Where a
 sign-in already exists, the address can be left out. Open the link in a browser
-where you are signed in, choose at least one room, turn on the permissions below if
-you want them, check the code and select **Allow**.
+where you are signed in, choose a room or turn on **Create rooms**. Review the other
+permissions, check the code and select **Allow**.
 
 The sign-in is stored apart from your own `synauta login` on that computer, which
 stays as it was. A computer keeps one assistant: signing in another asks first
@@ -86,16 +92,38 @@ answer agents, send work back, pause and stop. Other rooms do not exist for it:
 they are missing from lists, and asking for one gives the same answer as asking
 for something that was never there.
 
-Two permissions are off until you turn them on:
+Three permissions are off until you turn them on.
 
 | Permission | Without it, the assistant cannot |
 | --- | --- |
+| `create_rooms` | create a room or list choices for a new room |
 | `start_plans` | start or resume a plan or a work item, run an item again, create a single work item, answer a plan's lead, or select or change what runs in a plan that has started |
 | `accept_work` | accept work, a maker's plan, a planner's proposal, a split or a finished plan; or give a started plan milestones or a lead |
 
+**Create rooms** lets the assistant use active site and personal templates and choose
+a repository. Select the agents and Contitext projects it may use. An empty list
+allows none. An omitted project leaves the room without a project, even if you
+have a default. Project readers can see recorded milestones.
+
+The assistant gets access to rooms it creates. Turning off creation keeps that
+access. Remove individual rooms under **Change** or revoke the sign-in to end it.
+In any accessible room with recording on, the assistant can save a message as
+a decision or question to that room's project.
+
+[Set up a room](command-line.md#set-up-a-room) has the commands. Without the permission, or with
+an agent or project you did not allow, nothing is created: the command says which it was and
+links to **Account → Access**, where you can change it. The answer does not tell the assistant
+whether an agent or project it may not use exists. If it reports a refusal, decide there; it is
+told not to look for another way.
+
 A plan that asks at milestones, has a lead, or has a proposal waiting lets work be
-accepted without you. In such a plan the assistant needs both permissions to start
+accepted without you. In such a plan the assistant needs both Start plans and Accept work to start
 it, to select or change what runs, or to run an item again.
+
+It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
+send one by number, or your own words. The answer is recorded as the assistant's. It
+is text for the agent: no answer allows a step, accepts work or approves an action. This also
+holds when the text says that you agree. Only you allow a step, with the buttons on its card.
 
 It sees that a step, an action or a Council decision waits for you in its rooms,
 but not what it asks. The [command line](command-line.md) tells it which permission
@@ -108,9 +136,11 @@ is missing, its name in `permission`.
 
 Whatever you turn on, an assistant cannot:
 
-- decide a step an agent asks permission for, or see what the step is;
-- answer an agent's sign-in, or see its code;
-- manage tokens, connections, agents, members, room settings or rules;
+- decide a step an agent asks permission for, or see what the step is. It can have the
+  agent ask you again for a step nobody answered, which allows nothing, but it cannot
+  refuse the step for you;
+- answer an agent's sign-in, or see its page, code or personal link. It sees that one waits;
+- manage tokens, connections or agents, supply its own rules, or change room settings or members after creation;
 - change standing approvals, delegation or which checks are required, or waive a
   check;
 - raise a time or cost limit, also one of an item that is below the default. A limit
@@ -134,10 +164,10 @@ plan. `GET /v1/plans/{id}/history` lists what was done to a plan and by whom.
 - `POST /v1/login-requests` with `"scope": "assistant"` asks for the sign-in;
   `computer` is shown beside the name.
 - `POST /v1/login-requests/{id}/approve` takes the `code`, `rooms` (at least one)
-  and optionally `startPlans` and `acceptWork`.
+  and optionally `startPlans`, `acceptWork` and `createRooms`. With `createRooms`, `rooms` can be left out.
 - `GET /v1/governance/waiting` lists the actions and Council decisions that wait for
   the owner. An assistant gets those of its rooms, without what they ask.
-- `PATCH /v1/access-tokens/{id}` changes `rooms`, `startPlans` or `acceptWork`, and
+- `PATCH /v1/access-tokens/{id}` changes `rooms`, `startPlans`, `acceptWork` or `createRooms`, and
   `DELETE` revokes. Both apply from the assistant's next request, and close its open
   streams.
 

@@ -41,9 +41,17 @@ most 24. A turn never runs past the item's remaining execution time. The room's
 While a turn runs, the agent's card in the room shows the time left and two
 buttons, **+30 min** and **+1 h**. Extending moves the running turn's deadline
 without stopping it, within the item's remaining execution time and 24 hours
-from the turn's start; extend the item's limits first if it has no time left.
+of execution per turn. Extend the item's limits first if it has no time left.
 The connector receives the new deadline within about 15 seconds. The room
 records each extension.
+
+While a step waits for you in Synauta, the turn clock pauses. The agent
+remains busy and keeps its repository slot. The program's own waiting time
+still runs. The card shows its deadline if known and closes at the earlier of
+that deadline and the two-hour waiting allowance shared by all steps in this
+turn. The turn clock resumes when the request ends. The wait does not change
+permission expiry, cost limits, or the amount of execution time available.
+Terminal prompts outside Synauta still use turn time.
 
 The item page shows the time left too. Change **Hours per turn** for later turns
 with **Extend** on the item.
@@ -186,3 +194,57 @@ Differences that come from the integration, not the agent:
   restart where the adapter supports it, which both tested adapters do.
 
 Not run: Codex through a room on a server, a production server, and Hermes.
+
+## The room's panel
+
+The panel beside the conversation shows, in this order:
+
+1. the room's Contitext project and repository, when it has them;
+2. **Needs you**: everything in this room that waits for you;
+3. the current plan, with who works on what, what comes next and every item;
+4. the room's members.
+
+On a phone or a narrow window the panel is one line under the room's name, for
+example "Needs you 2 · Plan running 3/6". Select it to open the panel, with
+**Needs you** first. Select it again to return to the same place in the
+conversation.
+
+The list of rooms shows how each room stands: **Needs you** with a number,
+**Running** or **Quiet**.
+
+### The Inbox
+
+The **Inbox** lists everything that waits for you, from all rooms, once each:
+
+- questions, blockers and results of work items, plans to approve and sign-ins;
+- plans that need you, and limits that work or a conversation reached;
+- turns that failed;
+- steps that agents ask permission for, and actions to approve;
+- Council decisions.
+
+They are the same cards as under **Needs you** in the room, with the room's name.
+Decide in either place. The card leaves both, and the counts change with it. A page
+that is open somewhere else follows within about five seconds.
+
+A link in a notification or from the command line opens its decision in the
+Inbox. When it is already decided or has ended, the page says so. **Earlier actions
+and Council decisions** at the end of the Inbox keeps those two kinds.
+
+### Decisions and approvals
+
+The longest wait comes first and is open. The others are one line each. A card
+says what was done, what the problems are and what you decide, with links to the
+results. Each option is a button with what happens after you choose it. When your
+answer is saved, the card leaves the room and the Inbox, and the next one opens.
+When it cannot be saved, the card stays.
+
+A step that an agent wants to do shows the exact step and how long you have. Some
+programs do not say how long they wait; the card says so. When nobody answers in
+time, the step is not done and **Allow** disappears. You can then have the agent
+ask again, refuse the step or stop the work. The item's history shows what
+Synauta recorded for each step before the agent's own account of it.
+
+When a conversation between agents reaches a limit of its room, a card asks
+whether it goes on with a new allowance or stops.
+
+Links to the former **Work** page open the item in its room.

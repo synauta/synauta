@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, it } from 'vitest';
-import { OwnerDecisionAction, WorkPending, type WorkItem, type WorkPlan } from '@synauta/contracts';
+import { OwnerDecisionAction, WorkPending, type StepApproval, type WorkItem, type WorkPlan } from '@synauta/contracts';
 import { pendingWork as page } from '../../../apps/web/src/room-work.js';
 import { ANSWER_MAX, commands, pages, printed, serverError } from '../src/answer.js';
-import { itemWait, pendingWork, planWait, type Look } from '../src/waits.js';
+import { itemWait, pendingWork, planWait, stepWait, type Look } from '../src/waits.js';
 import { planSummary } from '../src/plan.js';
 import { PER_PAGE, WITH_ITEMS } from '../src/loop.js';
 import { watch, watchMinutes, type Reading } from '../src/watch.js';
@@ -21,16 +21,37 @@ it('lists the same work items and plans as the Inbox page', () => {
   for (const some of [items, [], [item()], [item({id: 'lead'})], [item({pending: {kind: 'approve_split', detail: ''}})]]) expect(pendingWork(some, plans)).toEqual(page(some, plans));
 });
 
+it('asks again or refuses a missed step by its own command, and names the step', () => {
+  const missed = item({pending: {kind: 'permission', detail: ''}, missedSteps: [{id: 's1', title: 'git push origin work/example', detail: '{"force":false}', agentName: 'Maker', endedAt: '2026-01-01T00:00:00.000Z'}],
+    decision: {decisionId: 'd1', question: 'Permission?', options: [{action: 'ask_again', label: 'Ask me again', leadsTo: ''}, {action: 'refuse_step', label: 'Do not allow', leadsTo: ''}, {action: 'stop', label: 'Stop', leadsTo: ''}], recommendation: null, byDefault: null}});
+  const wait = itemWait(missed, look);
+  expect(wait).toMatchObject({needs: 'permission', missedSteps: ['git push origin work/example: {"force":false}']});
+  expect(wait.exits.map(e => e.command?.split(' --')[0])).toEqual(['synauta work ask-again', 'synauta work refuse-step', 'synauta work stop']);
+});
+
 it('has a command for every way out, and none that an assistant may not use', () => {
   const options = OwnerDecisionAction.options.map(action => ({action, label: action, leadsTo: ''}));
   const card = {decisionId: 'd1', question: 'What now?', options, recommendation: null, byDefault: null};
   for (const wait of [itemWait(item({decision: card}), look), planWait(plan({decision: card, items: [{position: 1, status: 'failed', replacedBy: [], spec: {title: 'Venue'}}]}), look)]) for (const e of wait.exits) expect(e.command, e.do).toMatch(/^synauta /);
   const exits = itemWait(item({decision: card}), {...look, access: {startPlans: false, acceptWork: false}}).exits;
-  expect(Object.fromEntries(exits.map(e => [e.do, e.needs ?? 'command']))).toMatchObject({accept: 'the permission accept_work, or the owner', extend: 'the owner', signed_in: 'the owner', start_all: 'the permission start_plans and accept_work, or the owner', send_back: 'command', answer: 'command', stop: 'command'});
+  expect(Object.fromEntries(exits.map(e => [e.do, e.needs ?? 'command']))).toMatchObject({accept: 'the permission accept_work, or the owner', extend: 'the owner', refuse_step: 'the owner', ask_again: 'command', signed_in: 'the owner', start_all: 'the permission start_plans and accept_work, or the owner', send_back: 'command', answer: 'command', stop: 'command'});
   // Accepting over blocking checks waives them: the owner's alone, whatever is turned on.
+  expect(itemWait(item({decision: {...card, notice: 'Already merged.'}}), look).question).toBe('Already merged. What now?');
   const blocked = item({decision: card, pending: {kind: 'ready', detail: ''}, blockingChecks: [{name: 'build', status: 'failing'}]});
   expect(itemWait(blocked, look).exits[0]!.command).toContain('--waive-checks --text WHY');
   expect(itemWait(blocked, {...look, access: {startPlans: true, acceptWork: true}}).exits[0]).toMatchObject({needs: 'the owner'});
+});
+
+it('shows a step\'s own deadline only when it is known, and offers an assistant no way to decide it', () => {
+  const asked = {id: 's1', roomId: 'r1', roomTitle: 'Garden', agentName: 'Maker', title: 'git push', detail: '', options: [], expiresAt: '2026-01-01T02:00:00.000Z', programExpiresAt: null, createdAt: '2026-01-01T00:00:00.000Z'} as unknown as StepApproval;
+  const assistant: Look = {...look, access: {startPlans: true, acceptWork: true}};
+  expect(stepWait(asked, assistant).byDefault).toBe('Answer by 2026-01-01T02:00:00.000Z at the latest. The program may stop waiting earlier.');
+  expect(stepWait({...asked, programExpiresAt: '2026-01-01T00:05:00.000Z'}, assistant).byDefault).toContain('Program deadline: 2026-01-01T00:05:00.000Z');
+  for (const options of [[], [{optionId: 'yes', name: 'Allow', kind: 'allow_once' as const}]]) {
+    const wait = stepWait({...asked, options}, assistant);
+    expect(wait).not.toHaveProperty('read');
+    for (const e of wait.exits) { expect(e.command).toBeUndefined(); expect(e).toMatchObject({needs: 'the owner', link: expect.stringContaining('#step=s1')}); }
+  }
 });
 
 it('keeps commands whole and safe to paste, and answers bounded', () => {
@@ -54,7 +75,10 @@ it('names a wait after the blocking checks it shows', () => {
   const id = (...blockingChecks: object[]) => itemWait(item({blockingChecks}), look).id, one = id(check('Lint'));
   expect(id(check('Lint'))).toBe(one); expect(id(check('Lint'), check('Build'))).toBe(id(check('Build'), check('Lint')));
   for (const other of [id(), id(check('Lint'), check('Build')), id(check('Lint', {status: 'failing'})), id(check('Lint', {observedAt: '2026-01-02T00:00:00.000Z'})), id(check('Lint', {revision: 'a'})), id(check('Lint', {outputKey: 'p'}))]) expect(other).not.toBe(one);
-  // More than are listed are counted, never left unsaid.
+  // A waiver lists every check. A summary without acceptance still counts the rest.
+  const checks = Array.from({length: 12}, (_, i) => check('Gate ' + i));
+  expect(itemWait(item({blockingChecks: checks, decision: {options: [{action: 'accept', label: 'Waive'}]}}), look))
+    .toMatchObject({blockingChecks: checks.map(c => c.name + ': pending')});
   expect(itemWait(item({blockingChecks: Array.from({length: 12}, (_, i) => check(`Check ${i}`))}), look)).toMatchObject({blockingChecks: expect.arrayContaining([expect.stringContaining('2 more')])});
 });
 

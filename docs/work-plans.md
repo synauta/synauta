@@ -12,16 +12,18 @@ purchase or a change to a codebase. Git is one possible output, not the model.
 
 ## Where plans are
 
-A room's **Work** shows one list: what waits for you first, then each plan with
-its items under way, then work items that belong to no plan. A plan's planning
-and lead turns open from the plan. While something waits for you, a bar above
-the room's conversation names it and opens it; otherwise the bar shows how each
-running plan stands (items accepted, the item under way, the next milestone).
-**Open** on a plan in the Inbox opens that plan, with its decision card.
+The [room's panel](working-in-rooms.md#the-rooms-panel) shows each plan that is
+going on: its state, who works on what now, what comes next and how many items are
+accepted. **Show all items** lists every item in plan order, completed ones
+included; select one to see its details and result. **Open plan** opens the plan
+with its controls and history. Plans that ended are under **Earlier plans and
+work**. A plan's planning and lead turns open from the plan.
+A plan that needs you has its decision card in the room and in the **Inbox**.
+**Open plan** on the card opens the plan.
 
 ## Create a plan
 
-In a room, select **Work**, then **New plan**. Give it a title and
+In the room's panel, select **New plan**. Give it a title and
 the goal in your words, or paste or load a plan document. Then either:
 
 - choose a **Planner**, and the planner proposes the items (see below); or
@@ -145,17 +147,21 @@ blocked, needs you or ended unmet. An item that has not started is blocked while
 it waits for work that ended without being accepted. An item replaced by a
 split shows its parts' outcome together. The plan shows an outcome too.
 
-A plan **completes** only when every selected item is completed and you accept
-the plan:
+A running plan **completes automatically** when every selected item is
+completed. A split counts through its selected parts. An open decision,
+a permission wait, an outstanding lead or planning turn, or a milestone pause
+keeps the plan open. An item that ended unmet prevents completion even if you
+let its dependants continue. Rerun it or stop the plan.
 
-- When every selected item has ended and all are completed, the plan is in the
-  **Inbox** as **Ready to accept**, with a briefing. Select **Accept plan** to
-  complete it.
-- When an item ended unmet, the plan ends as **Ended unmet** and cannot be
-  accepted. Add and select items for the work left, or stop the plan.
+To keep a separate decision, select **Ask me for final approval** before
+starting. Only the owner can change this setting. The plan then waits in
+the Inbox for **Accept plan** once all selected work is completed. Plans
+already waiting for that decision keep it. Selecting more work reopens a
+completed plan with the same setting.
 
-Selecting more items in a done or completed plan runs it again, and it needs your
-acceptance again once those items are completed.
+When milestone recording is on, the transition to completed queues one
+project handoff in the same transaction. Repeating Start without adding
+work does not send another.
 
 ## Splitting an item
 
@@ -326,7 +332,7 @@ synauta watch --plan ID
 plan document in `FILE`; the title defaults to its first line. With `--plan` and
 `--text` it asks the planner for a revision. `work show --plan` lists the plan's
 items in order, with status, outcome, maker and reviewers, dependencies by
-position, and the plan's outcome, briefing and totals. `synauta plan` changes, starts,
+code, and the plan's outcome, briefing and totals. `synauta plan` changes, starts,
 pauses, answers and accepts it, and `synauta watch` waits for it: see
 [Plans from the command line](command-line.md).
 
@@ -339,13 +345,14 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
   `independent`, `origin` (`owner`, `planner`, `split` or `lead`), `edited`, `waived`,
   `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
   `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `autonomy`,
-  `decision`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
+  `decision`, `finalApproval`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
   (`paused`, `proposal`, `split`, `lead`, `blocked`, `acceptance` or null). Work
   items carry `decision` too.
 - `POST /v1/rooms/{id}/plans` takes `autonomy` (`milestones`, the default, or
   `every_step`) and `lead` (`participantId`, `integration`);
   `PATCH /v1/plans/{id}` (`autonomy`, `lead`, or `lead: null` to remove it)
-  changes them.
+  changes them. The owner can set `finalApproval` (default false) with this
+  PATCH or with `POST /v1/plans/{id}/start`. Omitting it preserves the choice.
 - `POST /v1/plans/{id}/answer` (`note`) answers the lead's question; without one,
   `work_plan_no_question`.
 - Change items with `POST /v1/plans/{id}/items`,

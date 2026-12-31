@@ -2,14 +2,14 @@
 // A room's Work as one list: waiting for you first, plans with their items under way, single items; and the bar above the conversation.
 import { expect, it } from 'vitest';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
-import { itemStep, planProgress, roomWork, roomWorkBar } from '../src/room-work.js';
+import { itemStep, planProgress, roomPlans, singleItems } from '../src/room-work.js';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RUNNER_UPGRADE } from '@synauta/contracts';
 import { WorkRow, WorkItemDetail, itemState, planProgressText } from '../src/work.js';
 
 const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
-const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
+const entry = (id: string, position: number, extra: object = {}) => ({id, code: `WEB-${position}`, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
 const plan = (extra: object = {}) => ({id: 'p1', roomId: 'r1', title: 'Clean-up day', state: 'running', waitingFor: null, items: [
   entry('a', 1, {workItemId: 'w1', status: 'accepted', milestone: 'Try the map.'}),
   entry('b', 2, {workItemId: 'w2', status: 'working'}),
@@ -20,43 +20,31 @@ const item = (id: string, extra: object = {}) => ({id, title: id, playbook: 'mak
 const items = [item('w1', {planId: 'p1', state: 'accepted'}), item('w2', {planId: 'p1'}), item('planning', {planId: 'p1', playbook: 'plan', state: 'waiting_for_you'}),
   item('lead', {planId: 'p1', playbook: 'lead'}), item('solo'), item('solo-waits', {state: 'ready_for_you'})];
 
-it('lists a plan with its items under way, single items apart, and planning and lead turns only through the plan', () => {
-  const list = roomWork(items, [plan()]);
-  expect(list.plans.map(p => [p.plan.id, p.items.map(i => i.id)])).toEqual([['p1', ['w2']]]);
-  expect(list.single.map(i => i.id)).toEqual(['solo']);
-  expect(list.waiting.map(w => w.kind === 'item' ? w.item.id : w.plan.id)).toEqual(['solo-waits']);
-});
-
-it('puts a plan that waits for you first, before items that wait', () => {
-  const list = roomWork(items, [plan({state: 'paused'})]);
-  expect(list.waiting.map(w => w.kind === 'item' ? w.item.id : w.plan.id)).toEqual(['p1', 'solo-waits']);
-  // Listed once: the waiting plan keeps its items under way, and is not repeated under Plans.
-  expect(list.waiting[0]).toMatchObject({kind: 'plan', items: [{id: 'w2'}]});
-  expect(list.plans).toEqual([]);
-  expect(roomWork(items, [plan({state: 'draft', waitingFor: 'proposal'})]).waiting[0]).toMatchObject({kind: 'plan'});
+it('keeps plans going on apart from ended ones, and work outside every plan apart from planning and lead turns', () => {
+  const plans = [plan({id: 'old', state: 'completed', items: []}), plan({id: 'draft', state: 'draft', items: []}), plan()];
+  expect([roomPlans(plans).current.map(p => p.id), roomPlans(plans).ended.map(p => p.id)]).toEqual([['p1', 'draft'], ['old']]);
+  const single = singleItems([...items, item('done', {state: 'accepted'})], plans);
+  expect([single.live.map(i => i.id), single.ended.map(i => i.id)]).toEqual([['solo', 'solo-waits'], ['done']]);
 });
 
 it('counts selected items, names the item under way and the next milestone not yet accepted', () => {
   const p = planProgress(plan());
   expect([p.accepted, p.total, p.current.map(i => i.id), p.nextMilestone?.id]).toEqual([1, 3, ['b'], 'c']);
-  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now #2 Step 2 · next milestone #3');
+  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now WEB-2 Step 2 · next milestone WEB-3');
   // With the room's items, the step the item under way is at follows its number.
-  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('1 of 3 selected items accepted · now #2 (review 3) Step 2 · next milestone #3');
+  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('1 of 3 selected items accepted · now WEB-2 (review 3) Step 2 · next milestone WEB-3');
 });
 
-it('names a work item by its plan number and step', () => {
-  expect(itemStep({planPosition: 10, stage: 'make', round: 1})).toBe('#10 · make 1');
-  expect(itemStep({planPosition: null, stage: 'review', round: 2})).toBe('review 2');
-  expect(itemStep({planPosition: 4, stage: null, round: 0})).toBe('#4');
+it('names the step a work item is at', () => {
+  expect(itemStep({stage: 'make', round: 1})).toBe('make 1');
+  expect(itemStep({stage: null, round: 0})).toBe('');
 });
 
-it('shows in the bar what waits for you, otherwise the running plans, and nothing in a quiet room', () => {
-  expect(roomWorkBar(items, [plan()]).waiting).toHaveLength(1);
-  expect(roomWorkBar(items, [plan()]).running).toEqual([]);
-  const calm = roomWorkBar([item('solo')], [plan()]);
-  expect([calm.waiting.length, calm.running.map(p => p.id)]).toEqual([0, ['p1']]);
-  const quiet = roomWorkBar([item('solo')], [plan({state: 'completed'})]);
-  expect([quiet.waiting.length, quiet.running.length]).toEqual([0, 0]);
+it('says in one line what waits for you and how far the plan is', () => {
+  expect(roomLine(2, [plan()], items)).toBe('Needs you 2 · Plan running 1/3');
+  expect(roomLine(0, [plan()], items)).toBe('Plan running 1/3');
+  expect(roomLine(0, [], [item('solo')])).toBe('Work under way');
+  expect(roomLine(0, [plan({state: 'completed'})], [])).toBe('Quiet');
 });
 
 it('shows the named connector and exact upgrade instructions on both the row and item until reconnect', () => {
@@ -79,21 +67,35 @@ it('groups secondary decision options and item controls in one More actions sect
     decision: {question: 'Choose a hall', options: ['Answer', 'Accept', 'Stop'].map(label => ({label, action: label.toLowerCase(), leadsTo: 'Continue'}))}});
   const html = renderToStaticMarkup(createElement(WorkItemDetail, {id: value.id, initial: value, participants: [], back: () => {}}));
   expect(html.match(/<summary>More actions<\/summary>/g)).toHaveLength(1);
-  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause work item<.*>Extend item limits<.*<\/details>/);
+  expect(html).toMatch(/>Answer<.*>Accept<.*>Stop<.*<summary>More actions<\/summary>.*>Pause work item<.*>Extend item limits<.*<\/details>/);
 });
 
-import { RoomPresent, AnnouncementAction, activityFor } from '../src/room-present.js';
-import type { Message } from '@synauta/contracts';
+import { PlanSummary, roomLine, RoomPanel } from '../src/room-panel.js';
+import { AnnouncementAction, activityFor } from '../src/room-present.js';
+import type { Message, Room, RoomParticipant } from '@synauta/contracts';
 
-it('shows concurrent plans, standalone work, the next milestone and distinct waits in this room', () => {
-  const waiting = item('waiting', {state:'waiting_for_you', lastParticipantId:'maker', pending:{kind:'question', detail:'Choose a venue'}});
-  const live = [...items, waiting];
-  const html = renderToStaticMarkup(createElement(RoomPresent, {items:live, plans:[plan(), plan({id:'p2',title:'Second',items:[]})],
-    waiting:roomWork(live, [plan()]).waiting, open:()=>{}, actions:[], decisions:[]}));
-  for (const label of ['Clean-up day','1 of 3','next milestone #3','Second','w2','solo','Choose a venue','Open decision']) expect(html).toContain(label);
-  expect(html).not.toContain('w1');
-  expect(activityFor(live,'maker')).toEqual([waiting]);
-  expect(activityFor([{...waiting,state:'accepted'}],'maker')).toEqual([]);
+const room = {id: 'r1', title: 'Garden', status: 'active', mode: 'collaborative'} as unknown as Room;
+const panel = (extra: Partial<Parameters<typeof RoomPanel>[0]> = {}) => renderToStaticMarkup(createElement(RoomPanel, {room, participants: [{id: 'm', displayName: 'Mona'}] as unknown as RoomParticipant[], items: [], plans: [], loaded: true,
+  inbox: {items: [], plans: [], actions: [], decisions: [], steps: [], limits: [], reloadSteps: () => {}, loaded: true, error: false}, target: null, narrow: false, project: 'PROJECT', members: 'MEMBERS', ...extra}));
+
+it('puts the project first beside the conversation and the waits first on a narrow screen, with the plan and members after', () => {
+  const waiting = item('waiting', {roomId: 'r1', state: 'waiting_for_you', updatedAt: '2026-01-01T10:00:00Z', lastParticipantId: 'maker', pending: {kind: 'question', detail: 'Choose a venue'}, reviewerIds: [], acceptance: [], criteria: [], outputs: [], limits: {seconds: 900, turns: 2}, used: {seconds: 0, turns: 1}});
+  const given = {items: [...items, waiting].map(i => Object.assign({used: {seconds: 0, turns: 1}}, i) as WorkItem), plans: [plan(), plan({id: 'p2', title: 'Second', items: []})], inbox: {items: [waiting], plans: [], actions: [], decisions: [], steps: [], limits: [], reloadSteps: () => {}, loaded: true, error: false}};
+  expect(panel(given)).toMatch(/PROJECT.*Needs you.*Choose a venue.*Clean-up day.*Now.*Step 2.*Mona.*Next.*Step 3.*1 of 3 accepted.*Show all 4 items.*Second.*Other work.*solo.*New plan.*New work item.*One-off tasks and schedules.*MEMBERS/s);
+  expect(panel({...given, narrow: true})).toMatch(/Needs you.*Choose a venue.*PROJECT.*Clean-up day.*MEMBERS/s);
+  expect(activityFor([waiting], 'maker')).toEqual([waiting]);
+  expect(activityFor([{...waiting, state: 'accepted'}], 'maker')).toEqual([]);
+});
+
+it('says plainly that a room is quiet, without empty decision or plan sections', () => {
+  const html = panel();
+  expect(html).toContain('Nothing waits for you, and no work is under way.');
+  expect(html).not.toMatch(/Needs you|Current plan|Other work/);
+});
+
+it('lists every item of an expanded plan in plan order, completed ones included', () => {
+  const html = renderToStaticMarkup(createElement(PlanSummary, {plan: plan(), items, names: new Map([['m', 'Mona']]), expanded: true, toggle: () => {}, open: () => {}, openItem: () => {}}));
+  expect(html.slice(html.indexOf('<ol'))).toMatch(/Step 1.*Accepted.*Step 2.*Working.*Step 3.*Step 4.*Proposed/);
 });
 
 it('uses only structured system references and labels current status separately from historical text', () => {
@@ -108,7 +110,7 @@ it('uses only structured system references and labels current status separately 
 
 it('tells items at work from queued ones, and says what a queued item waits for', () => {
   const running = plan(), text = planProgressText({...running, items: running.items.map(i => i.id === 'b' ? {...i, status: 'queued' as const} : i)});
-  expect(text).toBe('1 of 3 selected items accepted · queued #2 Step 2 · next milestone #3');
+  expect(text).toBe('1 of 3 selected items accepted · queued WEB-2 Step 2 · next milestone WEB-3');
   expect(itemState({state: 'queued', waitReason: 'waiting_for_parallel_place'})).toBe('Queued: the room is at its limit of independent items at the same time');
   expect(itemState({state: 'queued', waitReason: 'something_new'})).toBe('Queued');
   expect(itemState({state: 'working'})).toBe('Working');

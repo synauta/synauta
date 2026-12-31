@@ -217,15 +217,15 @@ it('reports a permission wait without granting permission or exposing request ar
 it('relays a permission request to Synauta when the connection answers there, and maps the owner\'s choice',async()=>{
  await executor.close();let terminal=0;
  executor=new AcpExecutor({...config,approvals:'synauta'},async()=>{terminal++;return {outcome:{outcome:'cancelled'}};});await executor.start();
- expect(executor.features()).toContain('step-approvals');
+ expect(executor.features()).toEqual(expect.arrayContaining(['step-approvals','step-clock']));
  const questions:unknown[]=[];const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const,'step-approvals' as const]};
  const allowed=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async question=>{questions.push(question);return {status:'selected',optionId:'yes'};});
  expect(allowed.text).toBe('Allowed by user');expect(terminal).toBe(0);
- expect(questions).toEqual([expect.objectContaining({title:'Synthetic operation',detail:'',options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]})]);
+ expect(questions).toEqual([expect.objectContaining({requestedAt:expect.any(String),title:'Synthetic operation',detail:'',options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]})]);
  expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for your approval in Synauta.'},{state:'working',summary:'Approved in Synauta; agent turn resumed.'}]);
  reports.length=0;
  const expired=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async()=>({status:'expired',optionId:null}));
- expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the turn time limit, so the step was declined.'});
+ expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the waiting limit, so the step was not done.'});
  const unknown=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async()=>{},async()=>false,async()=>({status:'selected',optionId:'not-offered'}));
  expect(unknown.text).toBe('Not approved');
 });
@@ -527,4 +527,136 @@ it('keeps local values out of diagnostics, setup failures, streamed and final re
     expect(await checkReplies(config,executor,AbortSignal.timeout(30000))).toBe(1);
     for(const value of Object.values(env))expect(output.join('').includes(value)).toBe(false);
   } finally {info.mockRestore();error.mockRestore();}
+});
+
+it('scopes the MCP list to Council even when the same room seat changes tasks', async () => {
+  const w = work('fixture:submit');
+  w.features = ['action-approvals'];
+  const council = {id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Council',depth:0,
+    governance:{sessionId:randomUUID(),revisionId:randomUUID()}};
+  for (const task of [undefined, council, undefined]) {
+    await executor.execute({...w, ...(task ? {task} : {}), lease:{...w.lease,runId:randomUUID()}},AbortSignal.timeout(15000),async()=>{},noFiles);
+  }
+  const log = await events();
+  const names = log.filter(e=>e.type==='tools').map(e=>e.names as string[]);
+  for (const tool of ['request_approval','consume_approval']) {
+    expect(names.map(list=>list.includes(tool))).toEqual([false,true,false]);
+  }
+  for (const prompt of log.filter(e=>e.type==='prompt')) {
+    expect(prompt.input).toContain('Never ask for permission in free text.');
+    expect(prompt.input).toContain('do not retry a refused step');
+  }
+});
+
+it('answers both cached Council tools exactly without consuming a grant or queued guidance', async () => {
+  const {Client} = await import('@modelcontextprotocol/sdk/client/index.js');
+  const {StdioClientTransport} = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const tools = new RoomTools();
+  await tools.start();
+  const client = new Client({name:'cached-fixture',version:'1'});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../dist/mcp.js',import.meta.url))],
+      env:{SYNAUTA_ROOM_FEATURES:'["action-approvals"]',SYNAUTA_ROOM_TOOL_URL:tools.url,SYNAUTA_ROOM_TOOL_TOKEN:tools.token}}));
+    const w = work();
+    w.features = ['action-approvals'];
+    const turnId = w.lease.runId, action = {operation:'publish.note',parameters:{title:'Review'}};
+    const consume = vi.fn(async()=>true), guidance = vi.fn(()=>['Waiting note']);
+    tools.begin(w,async()=>{},consume,undefined,guidance);
+    for (const [name,args] of [
+      ['request_approval',{turnId,requestId:randomUUID(),decision:{statement:'Publish a note',rationale:'Review exact content.',goal:'release',category:'external_communication',estimatedCostUsd:0,changesGovernance:false,dissent:[]},action,continuation:'Report the outcome.'}],
+      ['consume_approval',{turnId,approvalId:randomUUID(),action}],
+    ] as const) {
+      const result = await client.callTool({name,arguments:args});
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{type:'text',text:'Only for Council tasks. Do the step; your program asks the owner.'}]);
+    }
+    expect(consume).not.toHaveBeenCalled();
+    expect(guidance).not.toHaveBeenCalled();
+    expect(tools.finish().approval).toBeUndefined();
+  } finally { await client.close(); await tools.close(); }
+});
+
+it.each(['yes','no'])('simulates a rules-allowed review push without a standing grant and respects the program answer %s', async optionId => {
+  await executor.close();
+  executor = new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  const w = work('fixture:push');
+  w.context.rules = 'Room rule: push work/example only. Never push next.';
+  w.features = ['action-approvals','dispatch','standing-grants','step-approvals','room-rules'];
+  w.task = {id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,
+    work:{itemId:randomUUID(),turnId:randomUUID(),title:'Review push',playbook:'make_and_review',stage:'make',role:'maker',round:1,
+      allowedResults:['ready_for_review','blocked','question'],brief:'Push the review branch.',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:'',standingGrants:[]}};
+  const asks:string[] = [], results:string[] = [];
+  await executor.execute(w,AbortSignal.timeout(20000),async()=>{},noFiles,async()=>{},async()=>false,
+    async question=>{asks.push(question.title);return {status:'selected',optionId};},
+    async result=>{results.push(result.type);return null;});
+  expect(asks).toEqual(['git push origin work/example']);
+  expect(results).toEqual([optionId==='yes'?'ready_for_review':'blocked']);
+  expect((await events()).filter(e=>e.type==='push')).toEqual([{type:'push',pushed:optionId==='yes'}]);
+});
+
+it.each([false,true])('checks a plain reply after a declined setup tool (silent: %s)', async silent => {
+  await executor.close();
+  config.connection.maximum = 2;
+  config.agents[0]!.args.push('ask-first');
+  if (silent) config.agents[0]!.args.push('--silent');
+  executor = new AcpExecutor(config,deny);
+  await executor.start();
+  const lines:string[] = [], reports:string[] = [];
+  const failed = await checkReplies(config,executor,AbortSignal.timeout(20000),{
+    print:line=>lines.push(line), report:async (_,result)=>{reports.push(result);}
+  });
+  expect(lines.join(' ')).toContain(silent?'did not reply: The agent replied with no text':' replied.');
+  expect(failed).toBe(silent?1:0);
+  expect(reports).toEqual([silent?'failed':'replied']);
+  expect(lines.join(' ')).toContain('parallel advice unverified, advice stays queued');
+  const log = await events();
+  const probes = log.filter(e=>e.type==='probe');
+  expect(probes.map(e=>e.paired)).toEqual([true,false]);
+  expect(probes[0]!.sessionId).not.toBe(probes[1]!.sessionId);
+  expect(log.filter(e=>e.type==='permission').map(e=>e.decision)).toEqual(
+    Array(3).fill({outcome:{outcome:'cancelled'}}));
+});
+
+it.each([['paired',2,true],['fast',2,true],['serial',2,false],['buffered',2,false],['no-advice',2,false],['limited',1,false]] as const)(
+  'records advice beside the probe without changing work capacity (%s)', async (mode, maximum, supported) => {
+    await executor.close();
+    config.connection.maximum = maximum;
+    config.agents[0]!.args.push('--paired');
+    if (mode!=='paired') config.agents[0]!.args.push('--'+mode);
+    executor = new AcpExecutor(config,deny);
+    await executor.start();
+    const lines:string[] = [];
+    expect(await checkReplies(config,executor,AbortSignal.timeout(25000),{print:line=>lines.push(line)})).toBe(0);
+    expect(lines.join(' ')).toContain(supported?'replied alongside work':'advice stays queued');
+    const log = await events();
+    expect(log.filter(e=>e.type==='work-finished')).toHaveLength(1);
+    expect(log.filter(e=>e.type==='advisor')).toHaveLength(maximum===1?0:1);
+    if (maximum===2) {
+      const requested = log.findIndex(e=>e.type==='advice-requested');
+      expect(requested).toBeGreaterThan(log.findIndex(e=>e.type==='work-started'));
+      expect(requested).toBeLessThan(log.findIndex(e=>e.type==='work-finished'));
+    }
+    if (supported || mode==='buffered') {
+      expect(log.find(e=>e.type==='advisor')?.tools).toEqual([]);
+      expect(log.find(e=>e.type==='advice')?.decision).toEqual({outcome:{outcome:'cancelled'}});
+      expect(log.findIndex(e=>e.type==='advice')).toBeLessThan(log.findIndex(e=>e.type==='work-finished'));
+    }
+    await executor.close();
+    executor = new AcpExecutor(config,deny);
+    await executor.start();
+    expect(executor.capabilities(instance.id).parallelAdvice).toBe(supported);
+    expect(executor.concurrency(instance.id)).toBe(1);
+  });
+
+it('removes private sign-in values before sending an approval to the owner', async () => {
+  await executor.close();
+  executor = new AcpExecutor({...config, approvals:'synauta'}, deny);
+  await executor.start();
+  const sent: unknown[] = [];
+  const w = {...work('fixture:permission private-step'), features:['work-status' as const,'step-approvals' as const]};
+  await executor.execute(w, new AbortController().signal, async()=>{}, noFiles, async report=>{sent.push(report);}, async()=>false,
+    async question=>{sent.push(question);return {status:'selected',optionId:'yes'};});
+  expect(JSON.stringify(sent)).not.toMatch(/private-marker|ZXCV-5678/);
+  expect(sent).toContainEqual(expect.objectContaining({title:expect.stringContaining('submit_turn_result'), detail:expect.stringContaining('Example')}));
 });

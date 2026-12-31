@@ -2,9 +2,12 @@
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
 import { AssistantActor, GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
+import { GITHUB_ACTIONS, jobHasCheck } from './workflow-checks.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
+import { MissedStepView, StepRecordView } from './step-approvals.js';
+import { NumberedAnswer, ReadyAnswer, readyAnswerFields, readyAnswersShapeProblem, type ReadyAnswerFields } from './ready-answers.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -165,13 +168,25 @@ export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof Fin
    * Why no finish can complete under the current pin, when one is known: failing checks a stop left unlisted, or more
    * failures than one retry can read again. Only the owner clears it, by marking checks not required or sending the work back.
    */
-  incomplete?: string | undefined};
+  incomplete?: string | undefined;
+  /** A later attempt reported that the target no longer holds what `integrated` lists (`onTarget`). */
+  lost?: boolean | undefined};
+/**
+ * The reviewed work that is on the target now, as far as the attempts say, or null. The one decision that the item's card
+ * and every instruction use (`integrated` alone is history: it only keeps a retry from merging again).
+ */
+export const onTarget = (spec: Pick<FinishSpec, 'integrated' | 'lost'>) => spec.lost ? null : spec.integrated?.[0] ?? null;
 /**
  * A check reported failing on an integrated commit and not resolved since (`finish-recovery`), with the commit it
  * failed on. A failure on a commit an attempt pushed or recorded is resolved only by a reading of that commit.
  */
-export const FailedCheck = z.strictObject({name: z.string().max(200), at: z.iso.datetime({offset: true}), revision: z.string().regex(FULL_COMMIT)});
-type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; status?: string | undefined; revision?: string | undefined; observedAt?: string | undefined}[] | undefined};
+export const FailedCheck = z.strictObject({name: z.string().max(200), at: z.iso.datetime({offset: true}), revision: z.string().regex(FULL_COMMIT),
+  /**
+   * With `check-applicability`: false when the report that blocked was no run of the check: it could not be read, or its
+   * system does not run it for that commit. Only then may a later reading say `not_applicable`.
+   */
+  ran: z.boolean().optional()});
+type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; status?: string | undefined; applicability?: {excludedEvent?: string | undefined} | undefined; revision?: string | undefined; observedAt?: string | undefined}[] | undefined};
 /**
  * The failures a finish result integrating `integratedRevision` must resolve, and those it cannot (finish-recovery).
  * A failure on a commit that an attempt recorded or pushed (bound) is resolved only by readings of that commit; one
@@ -208,6 +223,7 @@ export function retryReadings(spec: Pick<FinishSpec, 'requiredChecks' | 'integra
 }
 export function finishResultProblem(spec: FinishSpec, result: FinishResultParts): string | null {
   const {target, sources} = spec, i = result.integration;
+  const claimed = notApplicableProblem(spec, result);
   if (spec.incomplete) return `${spec.incomplete}. No finish can complete as it stands: end with "blocked" and say so; do not merge again`;
   if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
   if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
@@ -248,6 +264,26 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   // A reading taken before the failure was reported is no evidence it was fixed: each failed check is read again after it.
   const old = failed.filter(f => !onIt.some(c => checkNameKey(c.name) === checkNameKey(f.name) && c.observedAt !== undefined && Date.parse(c.observedAt) > Date.parse(f.at)));
   if (old.length) return `read these checks again on ${i.integratedRevision} after their failure was reported, and report the new readings for output ${at + 1}: ${old.map(f => `"${f.name}" (failure reported ${f.at})`).join(', ')}`;
+  return claimed;
+}
+/**
+ * Validate event evidence separately for a manual-only job on a PR and for a PR-only check after integration. A check that an
+ * earlier attempt read as having run on that commit runs there, so its result is read instead. Shared by the connector
+ * and the server; whether such a report settles the check is the server's decision alone.
+ */
+export function notApplicableProblem(spec: Pick<FinishSpec, 'target' | 'integrated' | 'failedChecks'> | null, result: FinishResultParts): string | null {
+  for (const c of result.externalChecks ?? []) {
+    if (c.status !== 'not_applicable') continue;
+    if (c.applicability?.excludedEvent === 'pull_request') {
+      if (!spec && !result.integration && result.outputs?.[c.output - 1]?.kind === 'pull_request') continue;
+      return 'a pull request exclusion cannot be used for a finish';
+    }
+    const on = spec && result.integration ? result.integration.integratedRevision : null;
+    if (!spec || !on) return `check "${c.name}" is reported as "not_applicable", which is only for the commit a finish with a target integrated: report the status its system shows, or "unavailable" when you cannot read it`;
+    if (readingCommit({outputs: result.outputs ?? []}, spec.target, c) !== on) return `check "${c.name}" is reported as "not_applicable" on another output: report it only for the integrated commit ${on}`;
+    if (failuresFor(spec, on).here.some(f => f.ran !== false && checkNameKey(f.name) === checkNameKey(c.name)))
+      return `check "${c.name}" was reported as having run on the integrated work before, so it is not "not_applicable": read its result there and report that status`;
+  }
   return null;
 }
 /**
@@ -355,8 +391,27 @@ export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], coun
  * The status of an external check, as the check's own system reports it (Q2): waiting or running, passed,
  * failed, cancelled, or not readable by the agent. Only this field says how a check stands; the result's
  * prose (its summary and `checks` text) is never read as a status.
+ * not_applicable (check-applicability): the check's system does not run it for this commit, as its own configuration
+ * shows. It is not `unavailable`, where the result could not be read, and never a guess from a missing result.
  */
-export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable']);
+export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable', 'not_applicable']);
+/** The statuses that are no run of a check: its result could not be read, or its system does not run it for the commit. */
+export const NOT_A_RUN: readonly z.infer<typeof ExternalCheckStatus>[] = ['unavailable', 'not_applicable'];
+/**
+ * Why a check does not run for this event, from the workflow at the reported commit. The connector reads the workflow from the commit and fills this in; an agent cannot supply it.
+ */
+export const CheckApplicability = z.strictObject({
+  /** The workflow file, in the target's repository at the check's commit. */
+  workflow: z.string().max(300).regex(/^\.github\/workflows\/[^/]+\.ya?ml$/),
+  /** The file's Git object id at that commit. */
+  blob: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  /** The job that is the check, as the workflow names it. */
+  job: z.string().min(1).max(200),
+  /** The events the job runs for: only these, so never a push to the target. */
+  runsFor: z.array(z.enum(['pull_request', 'pull_request_target', 'workflow_dispatch'])).min(1).max(2),
+  excludedEvent: z.literal('pull_request').optional(),
+  statusContext: z.string().min(1).max(200).optional(),
+});
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
 /**
@@ -386,6 +441,8 @@ export const ExternalCheck = z.strictObject({
   observedAt: z.iso.datetime({offset: true}),
   /** What failed, or why the check could not be read: a short summary, no logs. Needed for failing and unavailable checks. */
   summary: z.string().trim().max(500).optional(),
+  /** With `not_applicable`, and only then: what the connector read in the check's workflow. An agent leaves it out. */
+  applicability: CheckApplicability.optional(),
 });
 /** How far in the future an observation time may be, for clock differences between computers. */
 export const EXTERNAL_CHECK_CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -406,9 +463,26 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
     if (Date.parse(c.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return `${at} was observed in the future: give the time you read its status`;
     if ((c.status === 'failing' || c.status === 'unavailable') && !c.summary) return `${at} is ${c.status}: add a short "summary" of ${c.status === 'failing' ? 'what failed' : 'why it could not be read'}`;
     if (c.url && credentialInUrl(c.url)) return `${at} links to a URL with credentials (a user name, password, or a parameter such as a token, key or signature): link to the check run without them`;
+    const applies = applicabilityProblem(output, c);
+    if (applies) return `${at} ${applies}`;
     // Full ids are compared exactly; a shortened one is allowed but never matches (its commit is shown as unknown).
     if (c.revision && output.kind === 'commit' && fullCommitId(c.revision) && fullCommitId(output.commit) && fullCommitId(c.revision) !== fullCommitId(output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
   }
+  return null;
+}
+/** Why a check's `not_applicable` is not shown by its system, or null: never a guess from a missing result (check-applicability). */
+function applicabilityProblem(output: z.infer<typeof OutputReference>, c: z.infer<typeof ExternalCheck>): string | null {
+  const a = c.applicability;
+  if (c.status !== 'not_applicable') return a ? 'has "applicability", which is only for the status "not_applicable"' : null;
+  if (!a) return 'is not_applicable, but the connector did not read that from its workflow: report "unavailable" when you only see no result';
+  if (c.url) return 'is not_applicable but links to a run in "url": a check that ran is reported with its result';
+  if (!c.revision || !checkCommit(output, c).ran) return 'is not_applicable: name the full commit id in "revision"';
+  if (!c.system || checkNameKey(c.system) !== checkNameKey(GITHUB_ACTIONS)) return `is not_applicable, which can be shown only for checks of ${GITHUB_ACTIONS}: report "unavailable" for another system`;
+  if (a.excludedEvent) {
+    if (output.kind !== 'pull_request' || a.statusContext || a.runsFor.some(e => e !== 'workflow_dispatch')) return 'does not show a manual-only job on a pull request';
+  } else if (a.runsFor.includes('workflow_dispatch')) return 'does not show a pull-request-only check';
+  if (a.statusContext) return a.statusContext === c.name ? null : 'names a different commit status';
+  if (!jobHasCheck(a.job, c.name)) return `is not_applicable, but the workflow's job "${a.job}" is another check`;
   return null;
 }
 /** Query or fragment parameter names that carry credentials in links. */
@@ -530,7 +604,8 @@ export const LEAD_MAX_ITEMS = 10;
 /** How far ahead a sign-in request may expire (tool-sign-in): device and browser codes are short-lived. */
 export const SIGN_IN_MAX_SECONDS = 3600;
 /**
- * A sign-in an agent's own tool needs from the owner (tool-sign-in). Only what the tool shows in public: its sign-in
+ * A sign-in an agent's own tool needs from the owner. A personal link travels only in the
+ * issuance result. Otherwise what the tool shows in public: its sign-in
  * page, the one-time code to enter there, and when that code expires. For a tool with no remote flow, the command to
  * run, and Synauta names the computer. The credential the tool receives stays with the tool on the agent's computer.
  * The shape is checked here; `signInProblem` checks the content as an agent submits it.
@@ -539,9 +614,12 @@ export const SignInRequest = z.strictObject({
   /** The tool that needs the sign-in, for example "gh" or the agent harness. */
   tool: text(100),
   /** device: a page and a code to enter there; browser: a page to sign in on; command: no remote flow, a command to run. */
-  flow: z.enum(['device', 'browser', 'command']),
+  flow: z.enum(['device', 'browser', 'command', 'link']),
+  account: text(160).optional(),
+  remaining: z.int().min(0).max(999).optional(),
+  choice: text(300).optional(),
   deferred: z.literal(true).optional(),
-  url: z.string().trim().max(2000).optional(),
+  url: z.string().trim().max(16384).optional(),
   code: z.string().trim().max(32).optional(),
   expiresAt: z.iso.datetime({offset: true}).optional(),
   /** For flow "command": the exact command to run on the computer. */
@@ -555,11 +633,13 @@ export type SignInRequestInput = z.infer<typeof SignInRequest>;
 const SIGN_IN_PARAMS = /^(?:user_code|usercode|code_hint|otp_hint|hl|lang|locale)$/i;
 /** A short code as a tool shows it. */
 const SIGN_IN_CODE = /^[A-Za-z0-9-]{4,32}$/;
-/** Text shaped like a credential: a private key, a bearer token, a known key prefix, a key=value secret, a JWT, or a long unbroken token. */
-function tokenText(value: string): boolean {
+/** Text shaped like a credential: a private key, a bearer token, a known key prefix, a key=value secret or a JWT. */
+function secretText(value: string): boolean {
   return /-----BEGIN [^-]*PRIVATE KEY-----/.test(value) || /Bearer\s+\S+/i.test(value) || /(?:^|[^A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/.test(value)
-    || /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(value) || /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) || /[A-Za-z0-9+_=-]{40,}/.test(value);
+    || /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(value) || /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value);
 }
+/** The same, or a long unbroken token. */
+const tokenText = (value: string) => secretText(value) || /[A-Za-z0-9+_=-]{40,}/.test(value);
 /** Text that may be a credential or a local path: what the room's public text removes, or text shaped like a credential. */
 function credentialText(value: string): boolean {
   if (!value) return false;
@@ -579,6 +659,40 @@ function signInUrlProblem(raw: string): string | null {
   for (const [k, v] of url.searchParams) if (!(/^(?:user_?code)$/i.test(k) ? SIGN_IN_CODE : /^[A-Za-z0-9_-]{1,32}$/).test(v) || tokenText(v)) return `"url" carries a value in "${k}" that is not a short code: give the public sign-in page with the user code only`;
   return null;
 }
+// Check the entire result before negotiating fields away or recording anything.
+export function signInFallbackProblem(result: TurnResultInput): string | null {
+  return result.type !== 'sign_in' && /https?:|www\.|%2f/i.test(JSON.stringify(result))
+    ? 'Remove all web links and submit again. Only signIn.url may carry the sign-in link.'
+    : null;
+}
+// Sign-in requests use options such as token_usage and authuser. Match whole
+// names here, leaving the stricter public-output policy in credentialInUrl.
+const LINK_CREDENTIAL = /^(?:(?:access|refresh|id|auth|bearer)?[-_]?token|password|passwd|pwd|passphrase|(?:client[-_]?)?secret|(?:api|access)[-_]?key|key|authorization|credential|signature|sig|jwt)$/i;
+// A personal authorization URL can include a long state, challenge or ticket.
+// Do not echo any part of the input in validation errors.
+export function personalLinkProblem(raw: string): string | null {
+  const invalid = 'Use a public HTTPS sign-in link without credentials.';
+  if (!/^https:\/\/[^/\\?#@]+(?:[/?#]|$)/i.test(raw) || /[\s\\]/.test(raw)) return invalid;
+  let url: URL;
+  try { url = new URL(raw); } catch { return invalid; }
+  const host = url.hostname.replace(/\.$/, '');
+  if (url.username || url.password || !host.includes('.') || host.includes(':') ||
+    /(?:^|\.)(?:localhost|local|internal|lan|home|home\.arpa|localdomain|intranet|onion|nip\.io|sslip\.io|lvh\.me|localtest\.me|\d+)$/i.test(host)) return invalid;
+  for (const params of [url.searchParams, new URLSearchParams(url.hash.slice(1))]) {
+    for (const [name, value] of params) {
+      // Some tools request a code with a boolean flag. Never accept the returned code.
+      if (LINK_CREDENTIAL.test(name) || (/^code$/i.test(name) && !/^(true|false)$/i.test(value))) return invalid;
+    }
+  }
+  let value = raw;
+  for (let depth = 0; depth < 5; depth++) {
+    if (/(?:^|[^\w])(?:password|passwd|pwd|passphrase|(?:access|refresh|id|auth|bearer)?[_-]?token|api[_-]?key|client[_-]?secret|authorization)\s*[\s=:/]|Bearer[+\s]+|(?:^|[^\w])(?:sk-|gh[pousr]_|github_pat_|npm_)[\w-]{8,}|\beyJ[\w-]{8,}\.[\w-]{8,}|\/\/[^/?#\s]*@/i.test(value)) return invalid;
+    if (!/%[a-f0-9]{2}/i.test(value)) return null;
+    try { value = decodeURIComponent(value); } catch { return invalid; }
+  }
+  return invalid;
+}
+
 /** Words that turn a sentence into a warning rather than a request ("never post the code in the room"). */
 const NEGATED = /\b(?:never|not|don't|dont|do not|no)\b|不要|切勿|请勿|别|不能|勿|禁止/i;
 const SECRET_EN = '(?:password|passcode|passphrase|pin|code|verification code|one[- ]time (?:code|password)|otp|2fa|two[- ]factor(?: code)?|mfa(?: code)?|token|secret|recovery code)s?';
@@ -604,6 +718,15 @@ export function asksForSecret(text: string): boolean {
  * agent within its turn, and the server, which checks again before storing it.
  */
 export function signInProblem(r: SignInRequestInput, now = Date.now()): string | null {
+  if (r.flow !== 'link' && (r.account !== undefined || r.choice !== undefined || r.remaining !== undefined || (r.url?.length ?? 0) > 2000))
+    return 'Only a personal link uses account, remaining, choice or a long URL.';
+  if (r.flow === 'link') {
+    if (!r.deferred && (!r.account || !r.choice || r.remaining === undefined)) return 'Give account, remaining and choice for this link.';
+    if (r.code !== undefined || r.command !== undefined) return 'A link has no code or command.';
+    for (const value of [r.account, r.choice, r.tool, r.instructions]) {
+      if (value && (/https?:|www\.|%2f/i.test(value) || credentialText(value) || asksForSecret(value))) return 'Give plain sign-in directions without links or credentials.';
+    }
+  }
   if (r.deferred) {
     if (r.flow === 'command' || r.url !== undefined || r.code !== undefined || r.command !== undefined || r.expiresAt !== undefined)
       return 'a deferred sign-in gives the tool and remote flow only, without a command, page, code or expiry';
@@ -613,7 +736,7 @@ export function signInProblem(r: SignInRequestInput, now = Date.now()): string |
     if (r.url || r.code) return 'a "command" sign-in has no "url" or "code": use flow "device" or "browser" for a sign-in page';
   } else {
     if (!r.url) return `a "${r.flow}" sign-in gives the tool's sign-in page in "url"`;
-    const url = signInUrlProblem(r.url);
+    const url = r.flow === 'link' ? personalLinkProblem(r.url) : signInUrlProblem(r.url);
     if (url) return url;
     if (r.flow === 'device' && !r.code) return 'a "device" sign-in gives the code to enter in "code"';
     if (r.code && !SIGN_IN_CODE.test(r.code)) return '"code" is the short code the tool shows: 4 to 32 letters, digits or dashes';
@@ -633,7 +756,9 @@ export function signInProblem(r: SignInRequestInput, now = Date.now()): string |
  * Why a whole sign-in result cannot be stored or shown, or null (tool-sign-in): the request, and every part of the
  * briefing, which the room posts as a message.
  */
-export function signInResultProblem(result: {signIn: SignInRequestInput; briefing?: Partial<Record<string, string>> | undefined}, now = Date.now()): string | null {
+export function signInResultProblem(result: {suggestion?: {text: string} | undefined; signIn: SignInRequestInput; briefing?: Partial<Record<string, string>> | undefined}, now = Date.now()): string | null {
+  if (result.signIn.flow === 'link' && (result.suggestion || Object.values(result.briefing ?? {}).some(v => /https?:|www\.|%2f/i.test(v ?? ''))))
+    return 'Keep personal links only in signIn.url and omit suggestions.';
   const request = signInProblem(result.signIn, now);
   if (request) return request;
   for (const [part, value] of Object.entries(result.briefing ?? {})) {
@@ -643,8 +768,52 @@ export function signInResultProblem(result: {signIn: SignInRequestInput; briefin
   }
   return null;
 }
+/** Addresses in a text, with or without "https://". Chinese text and punctuation can follow one without a space. */
+const ADDRESS = /(?:https?:\/\/|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\/)[^\s<>"'`\u3000-\u303f\u3400-\u9fff\uff00-\uffef]*/gi;
+const SIGN_IN_WORD = /^(?:log-?in|sign-?in|sso|oauth2?|auth|authorize|authenticate|magic(?:-?link)?|verify|activate|invite)$/i;
+/** Where work is reviewed: a repository or branch there may be named "auth". */
+const REVIEW_WORD = /^(?:pull|merge_requests|commit|compare|tree|blob|issues|actions|releases)$/;
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** A part of a path that names one thing nobody could guess: a UUID, or letters and digits mixed without a break. */
+const opaque = (part: string) => !COMMIT_ID.test(part) && (/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(part) || /(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{16,}/i.test(part) || tokenText(part));
+/**
+ * Whether an address in an answer could be a personal link: it carries sign-in data, parameters or an opaque id, or it
+ * leads further into a sign-in than its public first page.
+ */
+function personalLink(raw: string): boolean {
+  let url: URL, path: string;
+  try { url = new URL(/^https?:/i.test(raw) ? raw : 'https://' + raw); path = decodeURIComponent(url.pathname); } catch { return true; }
+  if (url.username || url.password || url.search || url.hash) return true;
+  const parts = path.split('/').map(p => p.replace(/[.,;:!)\]]+$/, '')).filter(Boolean);
+  if (parts.some(opaque)) return true;
+  return parts.length > 0 && url.hostname.split('.').some(label => SIGN_IN_WORD.test(label)) || !parts.some(p => REVIEW_WORD.test(p)) && parts.slice(0, -1).some(p => SIGN_IN_WORD.test(p));
+}
+/**
+ * Why a question or blocker cannot be shown with its ready answers, or null. Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again. Answers are sent to agents, assistants and the room, so a
+ * personal link never belongs in them: a tool's sign-in has its own card.
+ */
+export function readyAnswersProblem(r: ReadyAnswerFields, language: string): string | null {
+  const shape = readyAnswersShapeProblem(r, language);
+  if (shape) return shape;
+  const parts: [string, string][] = [['ask', r.ask ?? ''], ...(r.steps ?? []).map((s, i): [string, string] => [`steps[${i}]`, s]),
+    ...(r.answers ?? []).flatMap((a, i): [string, string][] => [[`answers[${i}].label`, a.label], [`answers[${i}].text`, a.text]])];
+  for (const [field, value] of parts) {
+    if ((value.match(ADDRESS) ?? []).some(personalLink)) return `"${field}" has an address with parameters or a personal link: give a public address without them, and use "sign_in" for a tool's sign-in`;
+    if (secretText(value)) return `"${field}" looks like it carries a credential`;
+    if (asksForSecret(value)) return `"${field}" must not ask the owner to put a password, code or other secret in the room`;
+  }
+  return null;
+}
+/** A result as a connector without `ready-answers` can read it. */
+export function withoutAnswers<T extends {type: string}>(result: T): T {
+  if (result.type !== 'question' && result.type !== 'blocked') return result;
+  const {ask: _ask, steps: _steps, answers: _answers, ...rest} = result as T & ReadyAnswerFields; void _ask; void _steps; void _answers;
+  return rest as unknown as T;
+}
 // Only the turn scheduled by the owner may return short-lived material.
 export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {
+  if (r.flow === 'link' && !onOpen) return 'Personal links require sign-in on open.';
   if (!onOpen) return r.deferred ? 'this connector does not support deferred sign-in' : null;
   if (issue) return r.deferred || r.tool !== issue || r.flow === 'command'
     ? 'start the requested tool sign-in now and return its page and expiry, or report why it failed' : null;
@@ -653,13 +822,18 @@ export function signInStageProblem(r: SignInRequestInput, issue: string | undefi
 
 /** A sign-in request after it ended (tool-sign-in): its code and the page's query are no longer kept. */
 export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
+  if (r.flow === 'link') return {tool: r.tool, flow: r.flow, instructions: '', ...r.computer ? {computer: r.computer} : {}};
   const {code, ...ended} = r;
   const rest = code ? {...ended, instructions: ended.instructions.split(code).join('[sign-in code]')} : ended;
   if (!rest.url) return rest;
   try { const url = new URL(rest.url); return {...rest, url: `${url.origin}${url.pathname}`}; } catch { const {url: _u, ...other} = rest; void _u; return other; }
 }
+// A single object keeps a result to one entry, regardless of stage.
+const suggestion = z.strictObject({
+  kind: z.enum(['decision', 'question']), text: text(1000),
+}, {error: 'Use at most one suggestion per turn, a decision or question object.'}).optional();
 export const TurnResult = z.discriminatedUnion('type', [
-  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
+  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing, suggestion}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
     /**
      * The outputs' external checks, from connectors with `external-checks` (Q2). At most EXTERNAL_CHECKS_MAX, except in a
@@ -667,23 +841,23 @@ export const TurnResult = z.discriminatedUnion('type', [
      */
     externalChecks: z.array(ExternalCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
     /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
-    integration: FinishIntegration.optional(), briefing}),
+    integration: FinishIntegration.optional(), briefing, suggestion}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
     criteria: z.array(CriterionCheck).max(20).optional(),
     /** The outputs' external checks, from connectors with `external-checks` (Q2). */
-    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing})
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing, suggestion})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
   z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000),
     /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
-    finishProblem: FinishProblem.optional(), briefing}),
-  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
+    finishProblem: FinishProblem.optional(), ...readyAnswerFields, briefing, suggestion}),
+  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), ...readyAnswerFields, briefing, suggestion}),
   /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
-  z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing}),
+  z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing, suggestion}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
-  z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
+  z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing, suggestion}),
   /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
-  z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing}),
+  z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing, suggestion}),
   /**
    * A plan lead's turn (P10): what it integrated and found, new items for the plan, guidance that settles
    * an item out of rounds, and a question only the owner can answer.
@@ -695,7 +869,7 @@ export const TurnResult = z.discriminatedUnion('type', [
     guidance: z.string().trim().max(4000).nullable().default(null),
     /** A decision only the owner can make: the plan pauses with it. */
     ask: z.strictObject({question: text(2000), options: z.array(text(300)).min(2).max(3), recommendation: text(1000)}).nullable().default(null),
-    briefing}),
+    briefing, suggestion}),
 ]);
 /**
  * Result types that only connectors with the `work-planning` feature know. They always need a briefing:
@@ -786,6 +960,11 @@ export function withoutExternalChecks(result: z.infer<typeof TurnResult>): z.inf
   const {externalChecks: _checks, ...rest} = result; void _checks;
   return rest;
 }
+/** A result as an agent whose connector lacks `check-applicability` can read it: such a check could not be read. */
+export function withoutApplicability(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if ((result.type !== 'verdict' && result.type !== 'ready_for_review') || !result.externalChecks?.some(c => c.status === 'not_applicable')) return result;
+  return {...result, externalChecks: result.externalChecks.map(({applicability, ...c}) => applicability ? {...c, status: 'unavailable' as const, summary: 'Its system does not run it for this commit.'} : c)};
+}
 /** A result as an agent or server without `finish-integration` can read it (Q2): without an integration. */
 export function withoutIntegration(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
   if (result.type !== 'ready_for_review' || !('integration' in result)) return result;
@@ -797,7 +976,7 @@ export function withoutFinishRecovery(result: z.infer<typeof TurnResult>): z.inf
   if (result.type === 'blocked' && 'finishProblem' in result) { const {finishProblem: _p, ...rest} = result; void _p; return rest; }
   if (result.type !== 'ready_for_review') return result;
   // An older connector takes at most EXTERNAL_CHECKS_MAX checks per result: failing and pending first.
-  const order = {failing: 0, cancelled: 1, unavailable: 2, pending: 3, passing: 4} as const;
+  const order = {failing: 0, cancelled: 1, unavailable: 2, pending: 3, not_applicable: 4, passing: 5} as const;
   const checks = (result.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX ? {externalChecks: [...result.externalChecks!].sort((a, b) => order[a.status] - order[b.status]).slice(0, EXTERNAL_CHECKS_MAX)} : {};
   if (result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, ...checks, integration}; }
   return {...result, ...checks};
@@ -885,7 +1064,9 @@ export const WorkTurnContext = z.strictObject({
     /** With `finish-recovery`: checks reported failing on an integrated commit and not resolved, read again after `at`. */
     failedChecks: z.array(FailedCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
     /** With `finish-recovery`: why no finish can complete until the owner acts, when that is so. */
-    incomplete: z.string().max(1000).optional()}).optional(),
+    incomplete: z.string().max(1000).optional(),
+    /** With `check-applicability`: true when a later attempt reported that the target lost the earlier integration. */
+    lost: z.boolean().optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -903,27 +1084,45 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  * A decision for the owner (P10): what to decide, the options with what each leads to, and a
  * recommendation. Item options name a work decision; plan options name a plan action.
  */
-export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected']);
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected', 'ask_again', 'refuse_step']);
 export const DecisionCard = z.strictObject({
+  waitingSince: z.iso.datetime().optional(),
+  summary: z.string().optional(),
   /** Version of the wait, also used for advisor history and conditional owner actions. */
   decisionId: EntityId.optional(),
   question: z.string(),
-  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(5),
+  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string(),
+    reasons: z.array(NumberedAnswer).max(3).optional(), finding: z.string().optional()})).max(5),
   recommendation: z.string().nullable(),
+  /** What the owner does before answering, as a short list. */
+  steps: z.array(z.string()).optional(),
+  /**
+   * The answers the agent offers to this question, numbered in order; see ready-answers.ts. Each sends its text and grants
+   * nothing. Beside them the option `answer` is for the owner's own words. A missed step, a sign-in and Synauta's own
+   * questions have none: they are answered with their options only.
+   */
+  answers: z.array(NumberedAnswer).optional(),
+  /** Said before the question: the work is already merged, so whatever is decided, nothing is merged again. */
+  notice: z.string().nullable().optional(),
   /** P10: what Synauta does when the owner has not answered by `at`; null when the decision waits for the owner. */
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
   detail: z.string().max(4000).default(''),
-  /** The answers an agent's question offers, so the owner can pick one; the detail lists them too. */
+  /** Distinct answers an agent offers, separate from the question text. */
   options: z.array(z.string().max(500)).max(8).optional(),
+  /** The agent's question to the owner with its ready answers. A view has them on the decision card only. */
+  ask: z.string().optional(), steps: z.array(z.string()).optional(), answers: z.array(ReadyAnswer).optional(),
 });
 export const WorkTurnView = z.strictObject({
+  holdResolution: z.strictObject({actor: z.string(), reason: z.string()}).optional(),
   failureReport: FailureReportView.optional(),
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
   createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
+  /** The steps the agent asked permission for in this turn, with what Synauta recorded about each, in the order they were asked. */
+  stepRequests: z.array(StepRecordView).default([]),
 });
 /**
  * How a work item stands for the owner (P2). Null while the work goes on normally.
@@ -954,6 +1153,16 @@ export const CheckWaiverView = z.strictObject({
   note: z.string(), at: z.iso.datetime(),
 });
 /**
+ * Why a check that does not run after a merge no longer blocks (check-applicability): the same check passed on the
+ * reviewed commit that was merged, as Synauta stored it when the work was accepted.
+ */
+export const CheckSettledView = z.strictObject({
+  /** The reviewed commit, and the passing reading of the check on it. */
+  reviewedRevision: z.string(), system: z.string(), observedAt: z.iso.datetime({offset: true}), reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(), turnId: EntityId,
+});
+/** The work a finish already put on its target, so nothing has to be merged again (finish-recovery). */
+export const AlreadyIntegrated = z.strictObject({target: FinishTarget, sourceBranch: z.string(), sourceRevision: z.string(), integratedRevision: z.string()});
+/**
  * An external check as the room shows it (Q2): the latest report of the check for an output, who reported
  * it and when, and whether it is still current. A check is stale when the maker handed in the output again
  * and nobody reported the check since, or when it ran on another commit than the output's latest.
@@ -982,6 +1191,9 @@ export const ExternalCheckView = z.strictObject({
   supersededBy: CheckReportRef.nullable().default(null),
   /** The owner accepted the item with this check blocking, by their judgement (Q2). */
   waived: CheckWaiverView.nullable().default(null),
+  /** For `not_applicable`: what the check's workflow says about when it runs, and why the check no longer blocks. */
+  applicability: CheckApplicability.nullable().default(null),
+  settled: CheckSettledView.nullable().default(null),
 }).openapi('ExternalCheck');
 /**
  * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
@@ -1007,6 +1219,7 @@ export const FinishStatusView = z.strictObject({
  * its code or page has expired, so confirming is refused and the owner asks for a new code.
  */
 export const SignInView = z.strictObject({deferred: z.boolean().optional(), requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
+  itemId: EntityId.optional(), host: z.string().optional(), account: z.string().optional(), choice: z.string().optional(), remaining: z.number().optional(),
   url: z.string().nullable(), code: z.string().nullable(), expiresAt: z.iso.datetime({offset: true}).nullable(), command: z.string().nullable(),
   instructions: z.string(), computer: z.string().nullable(), expired: z.boolean()}).openapi('SignIn');
 export const WorkItemView = z.strictObject({
@@ -1016,12 +1229,18 @@ export const WorkItemView = z.strictObject({
   /** Where the finish integrates the accepted result, and what the last finish integrated there (Q2). */
   finishTarget: FinishTarget.nullable().default(null), acceptedRevision: z.string().nullable().default(null), integration: FinishIntegration.nullable().default(null),
   finishStatus: FinishStatusView.nullable().default(null),
+  /** Set while the item is open and its reviewed work is already on the target: every card says so first, and nothing is merged again. */
+  alreadyIntegrated: AlreadyIntegrated.nullable().default(null),
   limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
   upgradeConnector: z.string().optional(),
   /** v0.4.4: why a queued item's turn has not started, such as `waiting_for_parallel_place` or `waiting_for_agent`. */
   waitReason: z.string().optional(),
+  executionHold: z.strictObject({
+    id: EntityId, runId: EntityId, computer: z.string(), language: z.string(),
+    resource: z.enum(['room', 'agent', 'connector', 'repository']),
+  }).optional(),
   approvalId: EntityId.optional(),
   currentParticipantId: EntityId.nullable(), lastParticipantId: EntityId.optional(), turnAgent: z.string().optional(), planTitle: z.string().optional(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
@@ -1030,7 +1249,11 @@ export const WorkItemView = z.strictObject({
   briefing: StoredBriefing.nullable().default(null),
   /** The work plan the item belongs to, or plans for. */
   planId: EntityId.nullable().default(null),
-  /** The item's number in its plan, so the owner can follow it as "#10 · make 1"; null outside a plan. */
+  /** The item's fixed code, such as "WEB-23"; a plan's planning and lead turns have the plan's. Null from an older server. */
+  code: z.string().nullable().default(null),
+  /** The code of what the item asks the owner now, such as "WEB-23 Q2". */
+  questionCode: z.string().nullable().default(null),
+  /** The item's place in its plan's order; null outside a plan. It changes when items are added or split: use the code as a name. */
   planPosition: z.number().int().min(1).nullable().default(null),
   /** How the item stands for the owner (P2). */
   outcome: WorkOutcome.nullable().default(null),
@@ -1057,6 +1280,11 @@ export const WorkItemView = z.strictObject({
   /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
   preparingSignIn: text(100).optional(),
   signIn: SignInView.nullable().default(null),
+  /**
+   * Steps that nobody answered in the turn that just ended, while the item waits for the owner. With `pending.kind`
+   * "permission" they are what the card asks about; beside a question or another stop they are listed below it.
+   */
+  missedSteps: z.array(MissedStepView).default([]),
   /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
   actor: AssistantActor.optional(),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
@@ -1068,7 +1296,8 @@ export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name
   /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
   status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
 export const WorkDecision = z.strictObject({decisionId: EntityId.optional(),
-  decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
+  /** ask_again and refuse_step answer a missed step. Neither allows it: only an open request of the agent's program can. */
+  decision: z.enum(['accept', 'send_back', 'answer', 'stop', 'ask_again', 'refuse_step']),
   note: z.string().trim().max(6000).default(''),
   /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
   // As many as an item can block on: every check of every result, so waiving every listed check always fits.
@@ -1078,7 +1307,10 @@ export const WorkDecision = z.strictObject({decisionId: EntityId.optional(),
    * (cannot or will not), or renew (ask the agent for a new code). requestId names the request the owner saw.
    */
   signIn: z.strictObject({requestId: EntityId, outcome: z.enum(['completed', 'declined', 'renew'])}).optional(),
-}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
+  /** With decision "answer": the number of a ready answer on the card `decisionId` names. The server sends that answer's text. */
+  answer: z.number().int().min(1).max(3).optional(),
+}).refine(v => v.answer === undefined || v.decision === 'answer' && Boolean(v.decisionId) && !v.note && !v.signIn, 'An answer by number needs decision "answer" and decisionId, without a note')
+  .refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
   .refine(v => !v.signIn || v.decision === 'answer', 'A sign-in is answered with decision "answer"')
   .refine(v => !v.waiveChecks.length || v.decision === 'accept', 'Checks are waived only when accepting')
   .refine(v => !v.waiveChecks.length || v.note.length > 0, 'Waiving checks needs a note');

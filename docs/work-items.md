@@ -4,6 +4,31 @@ A work item carries one brief between agents until it is ready for you. It runs
 in a collaborative room, and every agent keeps its own tools, permissions,
 accounts and billing. Agents need a connector from Synauta 0.4 or later.
 
+## Codes
+
+Every room, plan and work item has a short, fixed code, so that you, your assistant and
+the agents always mean the same thing:
+
+| Code | What it is |
+|---|---|
+| `WEB` | a room |
+| `WEB-23` | a work item of that room, in a plan or not |
+| `WEB-P2` | a plan of that room |
+| `WEB-23 Q2` | the second time that item waits for you |
+
+- The code stands before the title in the Inbox, the room, plans, briefings and the
+  command line. It does not change when you rename, move, revise, split or run an item
+  again, and the number of a removed item is not used again. The parts of a split get
+  codes of their own.
+- Say or write the code to any agent or assistant, in any language. Synauta tells them
+  the codes and how to use them; you do not have to explain it.
+- Type a code in **Find a room or a code**, or select one in a message, to open it.
+- The room's code is suggested from its name. Change it in **Room settings** (2 to 5
+  letters and digits). The old code still opens the same work and is not given to another
+  of your rooms.
+
+A code is only a name. It gives nobody access.
+
 ## Playbooks
 
 - **Make and review.** A maker does the work and reports where the output is
@@ -22,11 +47,11 @@ result is integrated; see [Integrating accepted work](#integrating-accepted-work
 
 ## Starting and steering
 
-In a room, select **Work**, then **New work item**. The item's page shows its
-turns, results and findings, and lets you pause, add a note, extend limits,
-reassign a role or stop. Items waiting for you come first in the room's **Work**
-and appear in the **Inbox**, on the workspace **Work** page and in the bar above
-the room's conversation. Items of a plan are listed under their plan.
+In the [room's panel](working-in-rooms.md#the-rooms-panel), select **New work item**. The item's page opens in the
+panel. It shows its turns, results and findings, and lets you pause, add a note,
+extend limits, reassign a role or stop. What waits for you comes first under
+**Needs you** and also appears in the **Inbox**. Items of a plan are listed under
+their plan.
 
 To run several items from one goal, use a [work plan](work-plans.md): a planner
 agent can propose the items, and a maker of a plan item can propose to split it
@@ -34,7 +59,9 @@ when it is too large (**Approve split**).
 
 Pause holds the next turn; a turn an agent is already working on may finish.
 Reassigning a role hands it the next turn, including one the previous holder has
-not started yet.
+not started yet. If you stop a running turn and run it again, or pause and
+resume its continuation, the current assignee gets that turn. The original
+turn stays in the history under the agent who ran it.
 
 Whenever an item stops for you, it shows a [briefing](briefings.md) first, in
 the room's briefing language: what was done and what it means, problems and what
@@ -50,6 +77,13 @@ default, and a cost limit for metered agents only if you set one; see
 does not use execution time. An item in a plan also stops at the plan's
 allowance.
 
+**Accept work item** requires a completed maker turn that submitted this item
+for review. For a review-only item, the submission is a completed verdict.
+An earlier submission still counts if a later turn is blocked. A question,
+a file or a note on its own never counts. The server checks the item's history
+again when you act. A missed permission still has its own choices. Approving
+a plan, proposal or split does not accept the work.
+
 Each turn may run for the item's **Hours per turn** (2 hours by default, at most
 24), within the execution time left; the room's per-reply limit does not apply
 to work turns. A work turn tells the agent it owns the item until it submits the
@@ -57,6 +91,56 @@ turn's result. While a turn runs, the agent's card in the room shows the time
 left, **+30 min** and **+1 h** to extend it, the agent's steps, and **Add
 guidance** to steer it without stopping it. See
 [long work in a room](working-in-rooms.md).
+
+The room and Inbox use the same `decisionId` and `waitingSince`. An edit to
+the item does not restart its wait. For a long question, `decision.summary`
+gives a short preview and `decision.question` retains the full text. Use the
+briefing for what was done, problems and the decision, and `outputs` for
+attachments, files and pull requests. A later question keeps those outputs.
+Each action carries its consequence in `leadsTo`. Suggested text choices
+are separate from the question and do not grant a permission.
+
+For a live operation, the owner sees the program's title, detail and choices.
+`programExpiresAt` is null if the program's deadline is unknown. The effective
+cutoff `expiresAt` includes Synauta's remaining permission wait limit. Neither
+value comes from the turn's execution deadline. An expired request cannot
+be answered from a stale page. Assistants cannot see step details or approve.
+
+## Steps nobody answered
+
+An agent's program may stop waiting for your permission before you see the request.
+The step is then **not done**, and Synauta does not count it as a refusal, even when the
+agent's own report says that you declined it. The room says that nobody answered.
+
+If the agent ends its turn as blocked after that, the item waits with **Permission
+needed**. The card names the item and each step nobody answered:
+
+- **Ask me again** starts a new turn. The agent is told which step was missed and that
+  nobody refused it. If it still needs the step, it asks again, and you choose **Allow**
+  or **Deny** on the new request.
+- **Do not allow** starts a new turn that is told you refused the step. The agent finds
+  another way, or reports that it cannot continue.
+- **Stop work** ends the item. Its results and history stay.
+
+You need not write anything. You can add a note for the agent, but **a note does not
+allow the step**. Only your answer to an open request does, and only for that request.
+If the agent ended with a question instead, the card asks the question first and lists
+the missed steps below it. Its [ready answers](briefings.md#ready-answers) are text for
+the agent: choosing one neither allows nor refuses those steps.
+
+Steps you refused, with **Deny** on the request or with **Do not allow**, are named to
+each later turn of that role as refused, until you allow the same step.
+A step is the same when both its title and its details are: allowing one "Write file" does not
+lift your refusal of another.
+
+An answer that comes too late, for example from a page that was not refreshed, is
+refused with the reason, and the room does not record it as an approval.
+
+`WorkItem.missedSteps` lists these steps. Their `id` is that of the closed request.
+`pending.kind` is `permission` when they are what the card asks about, and
+`POST /v1/work/{id}/decision` takes `ask_again` or `refuse_step`. Pages that show what
+needs permission use `permissions()` in `apps/web/src/permission-card.tsx`: it gives
+each work item one key, whether its request is open or was missed.
 
 ## Acceptance criteria
 
@@ -94,7 +178,8 @@ and in the Inbox:
 - **Blocked**: an agent reported that it cannot continue, or, in a plan, it waits
   for an item that ended without being accepted.
 - **Needs you**: it waits for your decision: a plan to approve, a question, a
-  result ready for you, a turn that failed, or an approval.
+  result ready for you, a turn that failed, an approval, or a
+  [step nobody answered](#steps-nobody-answered).
 - **Ended unmet**: it was stopped or failed, or a limit was reached with criteria
   unmet. Extending the limits continues an item at a limit.
 
@@ -115,6 +200,13 @@ can be. An item that ended without any shows "No output
 linked". Files and branches as outputs need 0.4.1 connectors; older connectors
 can report links, commits, pull requests and attached files.
 
+With an updated connector, queue the file before submitting the result.
+Use its upload request ID as the attachment reference, or give the file name
+as a file output. Synauta links a unique match from that turn to the delivered
+attachment. Use the request ID when two files have the same name. An unknown
+attachment ID is returned for correction in the same turn. A local path alone
+does not upload a file.
+
 ## External checks
 
 A result can also say how its outputs' external checks stand, for example the
@@ -122,10 +214,13 @@ remote CI jobs of a pull request. Makers report them when they hand in work
 and in the finish; reviewers report them in their verdict. Each check names:
 
 - the output it is about, by its number in the result's outputs;
-- its name, and optionally the system that ran it;
+- its name, and the system that ran it (optional, but a check that does not run
+  after a merge is matched by it);
 - its status, as that system reports it: **pending**, **passing**,
   **failing**, **cancelled**, or **unavailable** when the agent could not read
-  it;
+  it. After a merge, a finish may also report **not applicable**: the system
+  does not run the check for that commit (see [Integrating accepted
+  work](#integrating-accepted-work));
 - where it can be seen (a web link) and the commit it ran on, when there are
   any;
 - when the agent read it;
@@ -152,9 +247,15 @@ with its commit as **unknown** and does not count as current. It is kept apart
 from readings with a full id, so it never replaces one. Agents are asked to give full commit ids. The page groups
 checks under outputs by the keys the server sends with them.
 
+The page shows only the checks that need attention: failed, missing, pending, cancelled or
+blocking ones. The others are one sentence, for example "All 10 checks passed". Select
+**Show … checks** for the full list and for earlier results that no longer count.
+
 A report is marked **stale** when:
 
-- the maker handed in the output again and did not report the check;
+- the maker handed in the output again without reporting the check or
+  confirming the same full revision. A repeated PR alongside a merge of its
+  exact reviewed head preserves its latest readings by observation time;
 - a later result handed in another commit on the same branch (for a check of a
   branch: a commit the check did not run on). A commit handed in there by a
   shortened id counts as another commit;
@@ -202,8 +303,7 @@ block:
   never contacts it, so an unavailable provider blocks like a pending check
   until an agent reads it again or the owner waives it;
 - a stale report, even a passing one (see the rules above): a pass on an
-  earlier commit, or one the maker did not report again after handing the
-  output in again;
+  different commit, or an unconfirmed revision after resubmission;
 - a report whose commit is unknown (a shortened id).
 
 Checks of outputs the latest results no longer list do not block.
@@ -274,10 +374,29 @@ the owner saw: a later report of the same check, for example a failure after
 the finish, blocks again and needs a new decision. Sending the work back starts another round, as
 before: the maker reruns or fixes the checks and reports them again.
 
-**Finish.** When the finish reports a required check that blocks, for example
-a remote check failing after the result was integrated, the item is not
-completed: it waits for the owner, who sends it back to carry out the finish
-again, waives the checks and accepts, or stops it.
+In the room or Inbox, read the note beside each numbered button. Choose one
+to act immediately, use **Edit** to change it first, or write your own note.
+Sending back offers up to three reasons based on open checks, unmet criteria
+and reviewer findings. A quoted finding is context only. If nothing specific
+is open, you can simply ask for a revision.
+
+Before accepting, read every check listed for waiver. Synauta suggests a
+specific reason only when its records support it for every listed check.
+Otherwise you can choose **I accept without these checks**. The history lists
+the waived checks and says you gave no other reason.
+
+**Finish.** One decision lists the remaining blockers together. Passing,
+settled and optional checks need no action. The owner can request a retry,
+waive all listed readings together with a note, or stop. If the work is
+already merged, the notice comes first. A retry checks the existing merge.
+
+**Manual jobs on pull requests.** A connector can verify a GitHub Actions job
+that runs only on manual dispatch. Report `not_applicable` on the GitHub PR
+output with the full head revision and supply the clone as `checkout`. The
+connector reads that revision's workflow YAML and checks the trigger or a
+manual-only job condition. A skipped or absent result alone proves nothing.
+This exclusion applies only to the PR. It cannot stand in for a passing check
+at acceptance or excuse a missing integration check.
 
 Plans that accept on approved reviews follow the same rules: an item is
 accepted on the review only when every criterion is met and no required check
@@ -356,6 +475,63 @@ integrated commit is the reviewed commit, or holds the same tree, the reviewed
 commit's checks still describe it. Otherwise the agent runs the required checks
 on the integrated commit and reports them, and the check gate decides as for
 any result.
+
+**Checks that do not run after a merge.** Some checks run only for a pull
+request, so the integrated commit never gets a result for them. The agent then
+reports the check on that commit as `not_applicable` (needs a connector with
+`check-applicability`) and names its own clone (`checkout`). Neither a missing
+result nor the agent's word shows that a check does not run. The connector shows
+it: it reads the workflow files of the integrated commit from the clone's Git
+objects, finds the job that is the check, and records the file, its Git object id,
+the job and the events it runs for (`applicability`). The clone must have a remote
+for the target's repository and lie where the agent may share files from.
+
+The report is refused, and the check then goes on blocking, unless:
+
+- the check belongs to GitHub Actions, the only system understood so far;
+- exactly one job matches the check or explicitly posts its status as below;
+- its workflow runs only for `pull_request` or `pull_request_target`, or the
+  job's `if` limits it to them by comparing `github.event_name`.
+
+Anything else is left open on purpose: a workflow that cannot be read, a job that
+calls another workflow, a condition with brackets or functions, a push limited to
+other branches, or a status posted by an opaque external script. A report
+that links to a run or names another commit cannot prove non-applicability.
+
+For a separate status the connector recognizes a single literal
+`actions/github-script` call to `github.rest.repos.createCommitStatus`
+naming the repository, PR head SHA, exact status context and literal state in
+that order. It records the context separately from the job. It does not
+execute scripts, follow external files, inspect a different branch's policy,
+or query live provider results. If the workflow only invokes a program, report
+`unavailable`. Obtain a real reading, provide verifiable workflow evidence,
+or leave the decision to the owner. A prior success alone never suffices.
+
+| Status | Means | After the merge |
+|---|---|---|
+| `not_applicable` | its system does not run it for this commit | settled only as below, otherwise blocks |
+| `unavailable` | its result could not be read | blocks |
+| `failing`, `pending`, `cancelled` | it ran or is running there | blocks |
+| not reported | nobody said what happened | the result is refused |
+
+When the owner or the review accepts the work, Synauta stores how each check
+stood on each reviewed commit, and which system it belongs to (`reviewed` in the
+`finish_pinned` event). A `not_applicable` check is settled only when that record
+says that the same check, in the same system, passed on the very commit that was
+merged. When the readings there name no system, or two, it still blocks. A check that did not pass there, was
+waived, was never read there, or passed only on another commit still blocks. So
+does one on work accepted before the server stored this record. Nothing is
+waived, and the owner is not asked.
+
+A run on the integrated commit always counts, whatever the pull request showed.
+A later `not_applicable` never replaces it, and the agent is told to read the
+result instead. The item's history lists what was settled and why
+(`checks_settled`), and the check shows it too.
+
+The server does not contact the check's system or run Git. It relies on the
+owner's connector for the workflow, and on its own record from acceptance for the
+reading on the reviewed commit. That record holds what agents reported then; a
+finish cannot add to it.
 
 **Completion.** The item is completed only when the finish reports a valid
 integration and no required check blocks. A finish that asks a question, is
@@ -437,6 +613,19 @@ integration was reported but then rejected as the turn ended, for example
 because the owner required another check meanwhile, binds later attempts too:
 they read the missing checks on that commit, or stop with `stale_target`.
 
+**Already merged.** While an item is open and its reviewed work is on the
+target, the item says so in `alreadyIntegrated`: the target, the reviewed commit
+and the integrated one. The item's card then begins with it (`notice` of the
+decision), whatever stopped the finish, and says that nothing has to be merged
+again. So do the finish's next step and the agent's instructions, which skip the
+merge after confirming that the target still holds it. It is worked out in one place on the server from recorded and pushed
+integrations of the current pin; other views read it from there. It is not said
+once an attempt reported that the target lost the merge (`stale_target`; the next
+attempt is then told to look first and to merge nothing), or
+after the work was sent back for new work. A finish that stopped after its merge
+(such as `partial` with a pushed commit) is also titled as merged, and its options
+are about what is still open, not about merging.
+
 **Reported check failures need fresh readings.** An attempt reports checks
 failing on an integrated commit as readings that block, or as a stop of kind
 `checks_failed` that names the checks (`failedChecks`), the commit and when the
@@ -445,7 +634,8 @@ A failure belongs to the commit it was read on. It stays unresolved until a
 later attempt whose integration is recorded reads the check passing on that
 same commit (an output of the result that is that commit on the target branch),
 observed after the latest reported failure of that check on that commit,
-whatever order the reports arrived in; until then it is required even if no
+whatever order the reports arrived in (a check that only could not be read is
+also resolved when it is settled as one that does not run there); until then it is required even if no
 earlier result reported it. A failure on a commit that an attempt pushed or
 recorded is never resolved by readings of another integration: a result that
 integrates another commit is refused unless it also lists the failed commit
@@ -496,20 +686,53 @@ Items without a target finish as before.
 ## Signing in an agent's own tools
 
 When one of an agent's own tools needs a sign-in, for example the agent harness
-or a command-line tool such as `gh`, the agent starts the tool's own device or
-browser sign-in on its computer and ends its turn with a `sign_in` result. The
-item waits for you with a sign-in card:
+or a command-line tool such as `gh`, the agent submits a `sign_in` result.
+Current connectors wait until you open the card to start remote sign-in.
+Reading the list alone never starts it. The card shows
 
 - the tool and the computer it runs on, as Synauta knows the computer;
 - for a device or browser sign-in, **Open sign-in page** (the tool's own https
   page, in a new tab), the code to enter there with a copy button, and how long
   the code is valid;
+- for a personal link, the full site host above **Open sign-in page**, the account
+  to use, how many sign-ins follow and which option to select;
 - for a tool with no remote sign-in, the exact command to run in a terminal on
   that computer;
 - a reminder never to post passwords or verification codes in the room. The
   card has no note field.
 
-Sign in on the tool's page, on a computer or a phone, then choose:
+### Personal link
+
+Check the host before opening the page. Sign in there on your phone or computer.
+There is no tool output to paste. **I have signed in** asks the agent to check
+and continue. **Get a new link** immediately discards the old request and asks
+the agent to start again, even before expiry. **I cannot do this** asks the
+agent to proceed without it if possible. An expired card offers only the last
+two actions.
+
+The connector defers with `flow: "link"`, `tool` and `deferred: true`. On the
+owner-triggered turn it sends the personal HTTPS URL only in `signIn.url`,
+with `account`, `remaining` (a nonnegative integer), `choice` and `expiresAt`
+(the earlier of provider expiry and one hour from creation). Use plain text
+for directions. Never include the link in a briefing, suggestion or answer.
+On that turn, the connector and server reject web links anywhere in other
+results, including the briefing. If sign-in fails, describe the failure without
+links and resubmit in the same turn. Sign-in options such as `token_usage`
+and `code=true` are allowed. The server rejects authorization codes, credentials,
+IP literals and local names. On a tap it
+also checks that all addresses returned by its resolver are public.
+
+The room and Inbox use the same card and request ID. Only a signed-in owner's
+browser can POST that ID as `requestId` to `/v1/work/{id}/sign-in-link`.
+The uncached response is used for navigation. The URL stays out of item
+responses, history and database rows. The server holds it in memory until
+answer, renewal, cancellation or expiry. After a restart, get a new link.
+Assistants see a pending sign-in. Neither a suggested answer nor an answer
+number can settle it. The sign-in service controls any page already opened.
+
+### Device, browser and command
+
+For these forms, sign in as directed and choose an action on the card.
 
 | Choice | What happens |
 | --- | --- |
@@ -533,7 +756,7 @@ How a request ends:
   (`sign_in_superseded`).
 
 The credential the tool receives stays with the tool on the agent's computer;
-Synauta never receives it. A request carries only what the tool shows in
+Synauta never receives it. A device or browser request carries only what the tool shows in
 public: an https page without credentials in its link (only the user code may be
 in its query), a short code, an expiry at most an hour ahead, and short
 instructions that never ask for a password or code in the room, in English or
@@ -572,6 +795,9 @@ synauta work guide --item ID --text "Use the March answers only."
 ```
 
 `work start` takes `--turn-hours` for the time per turn, and `--finish-repository REPOSITORY` with `--finish TEXT` to integrate the accepted branch into `next` of that repository.
+
+Answer a question by the number of one of its answers with `--choose`: see
+[Answering by number](command-line.md#answering-by-number).
 
 These commands answer in short JSON with a link and the next commands;
 `--full` on `work show` and `work list` gives everything. `synauta inbox` lists what

@@ -25,6 +25,11 @@ work with the tools of the room.
 - **Item**: one piece of work, with a brief and criteria. One agent makes it, another reviews it.
 - **Outcome**: how an item or plan ended, for example completed or stopped. Only
   \`completed\` means that the work is done.
+- **Code**: the fixed name everybody uses: room \`WEB\`, item \`WEB-23\`, plan \`WEB-P2\`,
+  \`WEB-23 Q2\` its second question.
+
+Write the code before the title of every item and plan you mention, in any language. Take it
+from \`code\` in the answers; never say "item 3". It works in commands: \`--item WEB-23\`.
 
 ## When to use a room
 
@@ -43,7 +48,7 @@ the user. \`synauta rooms --help\` lists everything.
 ## 1. Propose a plan
 
 1. Run \`synauta room list --assistant\` and choose the room that fits the work. If none or
-   several fit, ask the user. You cannot create a room.
+   several fit, ask the user. For a new room, see "Set up a room".
 2. Run \`synauta participant list --room ID --assistant\` and choose an agent as planner.
 3. Write the goal to a file: a title on the first line, then the result the user wants and
    why, how to tell that it is done, limits such as money, dates and what must not change,
@@ -52,6 +57,29 @@ the user. \`synauta rooms --help\` lists everything.
 4. Run \`synauta work plan --room ID --planner HANDLE --goal FILE --asks every-step --assistant\`.
    It does not start the work.
 5. Wait for the proposal with \`watch\` (see 3) before you answer the user. It takes minutes.
+
+## Set up a room
+
+Only when the user wants a new room. It needs the permission Create rooms (\`create_rooms\`).
+
+1. See the choices: \`synauta template list --assistant\`, \`synauta room options --assistant\` for
+   agents and repositories, and \`synauta contitext project list --assistant\`. You see only the
+   agents and projects the user allows you.
+2. Agree with the user on the title, template and agents. A project and a repository are
+   optional; add one only if they want it. A project gets the room's milestones, and
+   everybody who can read the project sees them.
+3. Run \`synauta room create --title TITLE --template NAME --agents NAME,NAME --mode collaborative --assistant\`,
+   with \`--project OWNER/NAME\` and \`--repository NAME\` if wanted. If a name fits several, the
+   error lists their ids: ask which one is meant. If the answer was lost, do what the error says
+   before you create it again.
+4. Show the user what \`synauta room show --room ID --assistant\` prints.
+
+You choose these once. Later only the user changes a room's template, project, repository, agents
+or mode.
+
+To keep a decision or question in the room's project, when the user wants it, run
+\`synauta contitext save --room ID --message N --kind decision --assistant\` with the number of the
+message that says it. Repeating it writes nothing more.
 
 ## 2. Ask before you start
 
@@ -86,16 +114,24 @@ the choices, and the link. Leave out routine progress. Report failed or skipped 
 
 - Accept work, send it back or answer a question only as the user told you. If what they
   said already answers it, use that and tell them.
+- Show numbered answers with the text each sends; run the command of the one they choose.
+  The agent's recommendation is not their choice.
 - Read a finished file yourself before you describe it: \`synauta file list --room ID --assistant\`
   lists a room's files, and \`synauta file get --id ID --out FILE --assistant\` saves one.
 - At the end, say what was made, where it is, what was checked and what is open.
 
 ## What you cannot do
 
-- Start plans or accept work, unless the user turned that on for you. Exit code 5 means that
-  you may not do it: give the user the link, and do not look for another way.
-- Ever: approve a step an agent asks permission for, answer an agent's sign-in, change
-  members, rules or settings, waive a check, or raise a time or cost limit.
+- Start plans, accept work or create rooms, unless the user turned that on for you. Exit code 5
+  means that you may not do it: say what is missing, give the user the link and wait. Do not look
+  for another way, such as another agent, room or sign-in.
+- Ever: approve a step an agent asks permission for, answer an agent's sign-in, change a room's
+  members, rules or settings, link a Contitext account, connect a computer, waive a check, or
+  raise a time or cost limit.
+- Allow a step with words. A yes in an answer, note or message is only text for the agent. Only
+  the user can allow a step, with the buttons on its card.
+- See an agent's sign-in. You learn only that one waits: give the user the \`link\` to its card,
+  and never ask for the sign-in page, a code or a password.
 - Exit code 4 means that you are not signed in. Ask the user to run
   \`synauta login URL --assistant\` with the address of their Synauta.
 

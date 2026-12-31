@@ -87,8 +87,15 @@ it('sends an agent\'s browser tool only with browser-tools, and drops both for a
     const id=randomUUID(),calls:{features?:string[];instances:{capabilities:Record<string,unknown>}[]}[]=[];
     const fetcher:typeof fetch=async(_url,init)=>{const body=JSON.parse(String(init?.body)) as (typeof calls)[number];calls.push(body);
       return body.features?.includes('browser-tools')?Response.json({error:'invalid'},{status:400}):Response.json({features:body.features,runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});};
-    const executor:Executor={features:()=>['task-handoff','browser-tools'],capabilities:()=>({...capabilities,browser:{tool:'playwright',visible:true,persistentProfile:true}}),execute:async()=>{throw new Error('Must not execute');}};
+    const executor:Executor={features:()=>['task-handoff','browser-tools','program-checks','contitext-recording'],capabilities:()=>({...capabilities,permissionWaitSeconds:300,parallelAdvice:true,browser:{tool:'playwright',visible:true,persistentProfile:true}}),execute:async()=>{throw new Error('Must not execute');}};
     await new RunnerClient({server:'http://127.0.0.1:1',credentialFile:credential,stateDirectory:directory,instances:[{id}]},executor,fetcher).register();
+    expect(calls[0]?.instances[0]?.capabilities).toMatchObject({permissionWaitSeconds:300,parallelAdvice:true});
+    expect(calls[0]?.features).toContain('contitext-recording');
+    expect(calls[1]?.features).not.toContain('contitext-recording');
+    expect(calls[1]?.features).toContain('program-checks');
+    expect(calls[2]?.features).not.toContain('program-checks');
+    expect(calls[2]?.instances[0]?.capabilities).not.toHaveProperty('permissionWaitSeconds');
+    expect(calls[2]?.instances[0]?.capabilities).not.toHaveProperty('parallelAdvice');
     expect(calls[0]?.features).toContain('browser-tools');
     expect(calls[0]?.instances[0]?.capabilities.browser).toEqual({tool:'playwright',visible:true,persistentProfile:true});
     expect(calls.at(-1)?.features).not.toContain('browser-tools');
@@ -96,4 +103,42 @@ it('sends an agent\'s browser tool only with browser-tools, and drops both for a
     // No registration without the feature ever carries the field.
     expect(calls.filter(c=>!c.features?.includes('browser-tools')).every(c=>!('browser' in (c.instances[0]?.capabilities??{})))).toBe(true);
   }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+it('re-arms before a heartbeat, relays one Allow after ten minutes and resumes the same turn with its time left', async () => {
+  const directory=await mkdtemp(join(tmpdir(),'synauta-step-clock-')),credentialFile=join(directory,'credential');
+  await writeFile(credentialFile,'a'.repeat(64),{mode:0o600});
+  vi.useFakeTimers();
+  try {
+    const work=remote(['long-turns','step-approvals','step-clock'],10000);
+    const start=Date.now(), id=randomUUID(), cutoff=new Date(start+900000).toISOString();
+    const paused=new Date(start+910000).toISOString(), resumed=new Date(start+610000).toISOString();
+    let polls=0, ran=0, remaining=0;
+    const executor:Executor={capabilities:()=>capabilities,execute:async(w,signal,_emit,_d,_r,_c,ask,_s,turn)=>{
+      const answer=await ask!({requestKey:randomUUID(),requestedAt:new Date(start).toISOString(),title:'Write sample',detail:'',
+        options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]},signal);
+      if(!signal.aborted && answer.optionId==='yes' && w.lease.runId===work.lease.runId)ran++;
+      remaining=turn!.deadline()-Date.now();
+      return {text:'Done',files:[],nativeSession:null,resumed:false,usage:null,replyRequests:[]};
+    }};
+    const fetcher:typeof fetch=async(url,init)=>{
+      const path=String(url);
+      if(path.endsWith('/claim'))return Response.json({work,cancellations:[]});
+      if(path.endsWith('/heartbeat'))return Response.json({cancellations:[],leases:[{...work.lease,expiresAt:new Date(Date.now()+45000).toISOString()}]});
+      if(path.includes('/step-approvals')){
+        if(!polls)expect(JSON.parse(String(init?.body)).requestedAt).toBe(new Date(start).toISOString());
+        polls++;
+        const selected=Date.now()-start>=600000;
+        return Response.json({id,expiresAt:cutoff,deadlineAt:selected?resumed:paused,status:selected?'selected':'pending',optionId:selected?'yes':null});
+      }
+      return Response.json({});
+    };
+    const run=new RunnerClient({server:'http://127.0.0.1:1',credentialFile,stateDirectory:directory,instances:[]},executor,fetcher).once();
+    await vi.waitFor(()=>expect(polls).toBeGreaterThan(0));
+    await vi.advanceTimersByTimeAsync(601000);
+    await run;
+    expect(ran).toBe(1);
+    expect(remaining).toBeGreaterThan(9000);
+    expect(remaining).toBeLessThanOrEqual(10000);
+  } finally {vi.useRealTimers();await rm(directory,{recursive:true,force:true});}
 });

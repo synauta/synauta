@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
+import { approvalDisplay } from './step-approvals.js';
 import { publicText } from './public-text.js';
 import { EntityId, Handle } from './rooms.js';
 import { TaskRequest } from './tasks.js';
@@ -7,9 +8,9 @@ import { ApprovalContinuation } from './approvals.js';
 import { WorkTurnContext } from './dispatch.js';
 import { GuidanceView, RunningTurnView, TurnActivity } from './turns.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','work-failures','sign-in-on-open','advisor']);
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','work-failures','sign-in-on-open','advisor','check-applicability','program-checks','step-clock','contitext-recording','ready-answers']);
 // Servers before 0.4.1 take at most 16 features; against them the connector drops the newest until they fit.
-export const WorkFeatures = z.array(WorkFeature).max(32).refine(v => new Set(v).size === v.length, 'Duplicate feature');
+export const WorkFeatures = z.array(WorkFeature).max(WorkFeature.options.length).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
 export const COUNCIL_AGENDA_PAGE_CHARS=16000;
 export const COUNCIL_AGENDA_MAX_PAGES=1024;
@@ -34,7 +35,7 @@ export type WorkReportInput = z.infer<typeof WorkReport>;
 export type WorkStatus = z.infer<typeof WorkStatusView>;
 // Defense in depth for public progress summaries, not a general secret detector.
 export function publicWorkSummary(value:string):string {
-  return publicText(value,300) || 'Progress updated.';
+  return publicText(approvalDisplay(value, '').title,300) || 'Progress updated.';
 }
 
 export const ArtifactRequest = z.strictObject({requestId:EntityId,filename:z.string().trim().min(1).max(255).refine(v=>!/[\\/]/.test(v)&&v!=='.'&&v!=='..'&&![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127),'Use a filename, not a path').transform(v=>v.normalize('NFC')),encoding:z.enum(['utf8','base64']),content:z.string().max(28*1024*1024)});

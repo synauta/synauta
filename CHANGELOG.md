@@ -1,5 +1,192 @@
 # Changelog
 
+## 0.4.5 — 2026-12-30
+
+Upgrade the server first, then the connectors. 0.4.x connectors keep working
+with this server without a new approval. Entries marked *(0.4.5 CLI)* or
+*(0.4.5 connectors)* need the new version on that computer, and so do Grok
+Build and using Synauta's own room tools without a question. The database
+changes add tables and columns and give existing rooms, plans and work items
+their codes; no data is removed.
+
+### Work items
+
+- When a run with an unknown outcome blocks queued work, the room and Inbox
+  show one hold per run. The owner can confirm the work stopped and release
+  the hold with an editable reason. Retrying the failed turn explains the hold.
+
+- On a phone, the **Status** column of the acceptance criteria no longer
+  breaks its words into single letters.
+
+- Choose an editable reason to send work back or waive the listed checks
+  from the room or Inbox. The CLI and MCP show the same numbered choices.
+  Only the owner can waive checks.
+
+### Agents and assistants
+
+- Claude Code and Grok Build no longer ask the owner before they use
+  Synauta's own room tools, such as reporting progress or submitting a
+  result. Commands, file changes and other tools still ask.
+- Step approvals hide personal sign-in links and one-time codes, including
+  requests from older connectors. The server also cleans up earlier sign-in
+  approvals when it upgrades.
+- Setup checks whether an agent can give advice while working by waiting for
+  advice during a short test step. Fast replies no longer race the check.
+
+- `synauta connect` recognises Grok Build, checks its sign-in and tests a
+  reply. Grok Build can make and review work in a room and use the assistant
+  skill. The older Cursor agent stays under **Custom**.
+- Chat apps such as Grok Bot can use Synauta's MCP server. Sign in through
+  the browser, choose rooms and permissions, and revoke access under
+  **Account → Access**. Starting plans and accepting work are off by default.
+  Only the owner can allow a program step.
+- **Create rooms** is a separate permission, off by default. Choose the
+  agents and Contitext projects the assistant can use. It can set the
+  template, agents, repository and project when creating a room through the
+  command line or MCP. Later edits require the owner. See
+  [Rooms from the command line](docs/command-line.md).
+- **Templates** stores site and personal templates with version history.
+  Copy, edit, archive, import or export one, or save a room's rules as a
+  template. Operators can change site templates without a release. Existing
+  rooms keep their rules until you review and apply an update.
+
+### Permission to do a step
+
+- Setup and `acp check` show known permission timeouts and offer changes
+  for your approval. Each request sends a notification without the step
+  details. The card shows the program's deadline when known. Waiting pauses
+  the turn clock for up to two hours.
+- An unanswered request lapses when the program stops waiting. A late answer
+  is refused. For a blocked turn choose **Ask me again**, **Do not allow** or
+  **Stop**. If the agent also asked a question, it comes first.
+- The next turn tells the agent whether the step went unanswered or was
+  refused. Agents try permitted steps through their program even without a
+  standing approval. Written consent cannot bypass a program prompt.
+  Council approval tools are reserved for Council tasks.
+- **Accept as it is** requires work submitted for review. The same rule
+  applies on the server, in the room, in the Inbox and on the command line.
+
+### Help, sign-in and checks
+
+- **Ask this agent** gets an explanation while the item keeps waiting.
+  **Ask an advisor** gets a separate opinion. Setup checks whether read-only
+  advice can run alongside work. Otherwise the card shows who is busy and
+  who is free. Move or withdraw a waiting question, or retry a failed one
+  without retyping. Timeouts say whether the agent started.
+- For tools that give a personal sign-in link, only the owner can open it.
+  The card shows the host and account, with buttons to confirm, renew or
+  decline. The link is removed on answer or expiry, within an hour at most.
+- After a merge, the server checks stored evidence before counting a
+  pull-request-only check as **not applicable**. It must have passed on the
+  reviewed commit. A result on the merged commit takes precedence. History
+  explains the decision and a remaining blocker says the merge is done.
+
+### Fixes from testing
+
+- After a crash or restart the connector recovers a stale process lock, even
+  when the operating system has reused the process number. A running
+  connector keeps exclusive use of its state directory.
+
+- The Inbox and room share one refresh every five seconds while visible.
+  Background tabs stop polling. A decision card says **Needs you** once.
+- Reassigning a running role leaves its current turn alone. A retry or
+  resumed continuation goes to the new assignee.
+- Work results open the file delivered with the reply. A connector can
+  correct an unknown attachment reference before the turn ends.
+- After an owner decision, the first turn back on that item cannot add a
+  second decision through a suggestion. See [what this covers](docs/contitext.md#what-the-room-records).
+
+### One panel in the room
+
+- The panel beside the conversation shows the project and repository, what needs you,
+  the current plan and the members. The separate **Work** pages are gone, and links to
+  them open the item in its room. On a phone the panel is one status line that you
+  open, and closing it returns to the same place in the conversation. See
+  [The room's panel](docs/working-in-rooms.md#the-rooms-panel).
+- Decisions and approvals use the same card: what was done, the problems, what you
+  decide, and each option once with what it leads to. The longest wait is first and
+  open, and the next one opens after you answer.
+- The list of rooms shows **Needs you**, **Running** or **Quiet** for each room.
+- A work item's history shows what was recorded for every step that asked for
+  permission: allowed, refused, not answered or stopped. An agent's claim that you
+  refused a step that nobody answered stays, marked as its own words.
+
+### One Inbox
+
+- The **Inbox** lists every kind of waiting decision from all rooms once, with the
+  same cards as each room. Its separate sections are gone. A decision made in one
+  place leaves the other within about five seconds, without a reload.
+- Notification and command-line links open the decision itself, and say when it is
+  already decided or has ended.
+- A conversation that reached a limit of its room waits as a card in both places,
+  in place of the notice above the message box. See
+  [The Inbox](docs/working-in-rooms.md#the-inbox).
+
+### Answer with one click
+
+- An agent's question or blocker comes with one to three ready answers. The card asks
+  one question in one sentence, folds the explanation under **Details**, and shows the
+  whole text each answer sends. One click sends it; you can edit it or write something
+  else. What you have to do first stands above **Done** and **I cannot do this**.
+- An answer is text for the agent. It never allows a step of its program.
+- MCP and the command line offer the same numbered answers. On the command line use `--choose 2`. *(0.4.5 CLI)*
+- Agents on older connectors need no answers. If one recommends something, the card
+  offers **Continue as you recommend**. *(0.4.5 connectors)* See
+  [Ready answers](docs/briefings.md#ready-answers).
+
+### A room keeps its Contitext project up to date
+
+- Synauta records owner decisions, one handoff when a plan or standalone
+  item ends, and at most one daily checkpoint per room. Delivery retries
+  in the background. Agents receive the latest handoff even without their
+  own connection. Rooms use the full project name, including its owner.
+- **Room settings → Contitext project → Record milestones** lets Synauta write a
+  room's results and decisions to its project. The setting says what is sent and
+  who can read it, and warns when the project is shared or belongs to somebody
+  else. Rooms that already have a project ask you once; nothing is sent before.
+- The top of the room's right panel shows the project with its last entry, or why
+  there is none, and the room's repository. It replaces the strip under the header.
+- With a Contitext account linked, creating a room asks for its project or **None**.
+- **Save to project** on a message keeps it as a decision or a question. See
+  [Contitext projects in rooms](docs/contitext.md).
+
+### One code for each piece of work
+
+- Rooms, plans and work items have fixed codes, such as `WEB`, `WEB-P2` and `WEB-23`.
+  They stand before the title everywhere, and stay the same when an item is renamed,
+  moved or run again. `WEB-23 Q2` is the second question of that item. Existing rooms get
+  a suggested code; change it in **Room settings**. See
+  [Codes](docs/work-items.md#codes).
+- The room's agents, the advisor and your assistant learn the codes and the rule from
+  Synauta. You do not have to tell them.
+- The command line takes a code wherever it takes an id: `synauta work show --item WEB-23`.
+  *(0.4.5 CLI)*
+- `GET /v1/codes/{code}` tells what a code stands for.
+
+### Shorter cards
+
+- A card shows only the checks that need attention, each once. Passing checks are one
+  sentence, and the full list with earlier results is folded.
+
+### Known limits
+
+- Agents still ask for each command and file change that their program does not
+  allow by itself, and the card does not yet say in plain words what a command
+  is for or what it risks.
+- Continuing a room's work elsewhere from its Contitext project was tested again
+  only with a stand-in after a failure with a real project was fixed. Long
+  handoffs can be cut in the middle of a sentence.
+- Asking again after a program stopped waiting was tested with simulated
+  programs only.
+- Grok Build does not say where a tool server comes from. Another server named
+  exactly `synauta_room` cannot be told apart from Synauta's own.
+- On a phone, result files and waived checks are hard to find, and a sign-in
+  page opens in a new tab that you close yourself.
+- 0.4.4 starts on the upgraded database, but without the features above. Let
+  running turns finish before you go back.
+
+See the [acceptance record](docs/verification/v0.4.5-acceptance.md).
+
 ## 0.4.4 — 2026-12-25
 
 Upgrade the server first, then the connectors. 0.4.x connectors keep working

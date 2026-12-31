@@ -53,7 +53,7 @@ const approve = (externalChecks?: object[]) => ({type: 'verdict', verdict: 'appr
 const changes = (externalChecks?: object[]) => ({type: 'verdict', verdict: 'changes_requested', summary: 'CI fails.', findings: [{severity: 'high', description: 'Fix the remote test.'}], outputs: [PR], criteria: [{criterion: 1, status: 'not_met', reason: 'Fails remotely.'}], ...externalChecks ? {externalChecks} : {}});
 const item = async (id: string) => (await store.work.get(id)).item;
 /** The owner's waiver of a check as the item lists it: the exact reading shown. */
-const waiverOf = (c: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable'; observedAt: string; revision: string | null}) =>
+const waiverOf = (c: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable' | 'not_applicable'; observedAt: string; revision: string | null}) =>
   ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision});
 
 it('local pass, remote fail: the reviewer cannot approve, and a fresh passing rerun supersedes the failure and completes the item', async () => {
@@ -128,7 +128,11 @@ it('records the owner\'s waiver of blocking checks, shows it with the check, and
   await turn(await claim(s.b.executionTarget), approve([check('deploy', 'cancelled', 2)]));
   expect((await item(created.id)).decision?.recommendation).toMatch(/^1 required check blocks completion/);
   const shown = (await item(created.id)).blockingChecks[0]!;
+  await pool.query("UPDATE rooms SET contitext_project='example/demo',contitext_connection=gen_random_uuid(),record_milestones=true WHERE id=$1",[s.room.id]);
   await store.work.decide(created.id, 'accept', 'Deploy is not part of this item.', [{...waiverOf(shown), name: 'DEPLOY'}]);
+  const recorded = await pool.query("SELECT payload FROM contitext_outbox WHERE room_id=$1 AND kind='decision'",[s.room.id]);
+  expect(recorded.rows).toMatchObject([{payload:{text:expect.stringMatching(/exception.*deploy[\s\S]*Deploy is not part/i)}}]);
+  await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[s.room.id]);
   const view = await item(created.id);
   expect(view).toMatchObject({state: 'accepted', outcome: 'completed', blockingChecks: []});
   expect(view.externalChecks[0]).toMatchObject({blocking: false, waived: {status: 'cancelled', note: 'Deploy is not part of this item.', blockingReason: 'Cancelled before it finished.', outputKey: KEY}});

@@ -14,6 +14,8 @@ Some adapters bundle a default harness. Select your existing binary when require
 
 Choose the agent's working directory deliberately. It determines the project configuration and files the agent normally sees. A repository is optional. Use a separate empty directory for a chat-only trial. Synauta neither grants repository access nor enforces a filesystem sandbox around the harness.
 
+Grok Build also speaks ACP itself: `grok agent stdio`. See [Grok Build](agent-setup.md#grok-build).
+
 ## Guided setup
 
 Use **Add agent → Connect an existing agent** and follow the [connection wizard](agent-setup.md). It generates the private files and registrations for you. The manual workflow below remains available under **Agents & connections → Advanced: manual connection setup**.
@@ -94,15 +96,45 @@ node js/cli.mjs acp connect --config /absolute/path/to/acp.json
 
 `check` initializes the selected ACP processes and prints their identities and capabilities. It does not register a connection, create conversations or prompt a model. A successful handshake alone does not prove the agent is logged in or can answer.
 
+Setup and `check` compare the permission wait with the default work turn (7200 seconds).
+For Hermes the connector runs `config get approvals.timeout` with the same profile and
+environment as the ACP command. Only an explicit local **yes** can run
+`config set approvals.timeout 7200` for a shorter wait. It reads back the value.
+Codex, Claude Code, Grok Build and Custom have no known common ACP setting for
+this wait. They report unknown, as does a failed or ambiguous Hermes check.
+The JSON report stays on stdout. Comparisons and questions go to stderr.
+
+Setup and `check --reply` test up to two replies per agent, which can use the
+agent's allowance. A fresh advisor process has no room tools or saved session,
+receives read-only instructions and cannot obtain ACP permission. The connector
+asks the work session to call a read-only setup tool. While the call waits,
+the isolated advisor has up to 15 seconds to answer `ready`. Only then does
+the tool return a random word that the work session must repeat. A program
+that cannot call the tool or resume the same prompt stays unverified. A connector
+limit of one, a failed probe or unconfirmed overlap keeps advice queued.
+The test creates no work allocation. Older results based on reply order
+are ignored until a new check verifies overlap.
+Plain `check` reports the recorded result without repeating the prompts.
+
+The optional `program-checks` feature carries `permissionWaitSeconds` (null for
+unknown) and `parallelAdvice` in each instance's capabilities. The server snapshots
+them on the run. Older servers get neither field. Neither changes work capacity,
+the turn deadline or the program's permission policy.
+
 `connect` registers the agents and waits for room work in the foreground; `synauta runner service install --config FILE --yes` runs the same connection as a background service instead, and setup offers this by default. The selected harness may request permission for an operation; Synauta shows the request and the harness's exact options. Enter cancels. A noninteractive connection cancels permission requests instead of granting access. Simultaneous requests are presented one at a time. Existing permissions already managed by the harness continue to apply.
 
 Add the agents to a room and address one by handle, for example `@codex Please review this proposal`. In a **collaborative** room, ask it to invite another participant. The narrow `synauta_room.request_reply` MCP tool records that invitation for the current turn. When admitted, the invitation appears in room history with the requesting participant, target and reason. It is the invited participant's triggering message, so a question supplied only in the tool request is still delivered. Ordinary text mentions in an agent reply do not dispatch work. The server still checks room membership, collaborative mode and chain limits.
+
+Only Council tasks offer `request_approval` and `consume_approval`. A cached
+call in ordinary work returns “Only for Council tasks. Do the step; your program asks the owner.”
+Agents proceed within the owner's instructions and room rules, respect previous
+refusals and never ask for program permission in chat.
 
 Press Ctrl+C to disconnect. Stop in a room cancels its active delivery and tells the agent to cancel. Synauta closes an interrupted ACP process rather than replaying the prompt. Cancellation is best effort; an external operation already performed cannot be undone. Retry only after checking the agent's state.
 
 ## Compatibility
 
-Codex and Claude Code have bounded real room evidence. The Hermes preset is covered by automated selection/pairing tests. The owner reported successful connection and accepted the v0.1 release scope; additional Hermes reply/collaboration checks are not claimed. See the [release record](verification/v0.1.0-release.md). OpenClaw is not currently supported by this client: its documented ACP bridge rejects the per-session MCP servers used for Synauta room tools. A successful initialization does not establish room compatibility. See [OpenClaw ACP limitations](https://docs.openclaw.ai/cli/acp).
+Codex and Claude Code have bounded real room evidence. The Hermes preset is covered by automated selection/pairing tests. The owner reported successful connection and accepted the v0.1 release scope; additional Hermes reply/collaboration checks are not claimed. See the [release record](verification/v0.1.0-release.md). Grok Build has bounded real room evidence with 2.0.25, recorded in [its verification](verification/v0.4.5-grok-build.md). OpenClaw is not currently supported by this client: its documented ACP bridge rejects the per-session MCP servers used for Synauta room tools. A successful initialization does not establish room compatibility. See [OpenClaw ACP limitations](https://docs.openclaw.ai/cli/acp).
 
 ## Current behavior and limits
 
@@ -111,9 +143,10 @@ Codex and Claude Code have bounded real room evidence. The Hermes preset is cove
 - Since 0.4.1, the turns of a work item share one conversation per role. The connector saves which conversation belongs to which item in `state/sessions.json` (ids and a message number only, mode 600, at most 256 for 30 days) and reopens it after a restart or a failed turn with `session/resume`, else `session/load` (the replayed history is not relayed), else a new conversation. See [long work in a room](working-in-rooms.md#the-conversation-continues).
 - With a 0.4.1 server (`long-turns`), the connector also relays the agent's tool calls and plan by kind, title and status, follows a deadline the owner extends, and gives the owner's guidance to the agent with its next room tool response or as the next prompt. Agent-internal blocks such as `<task-notification>` and `<system-reminder>` are removed from reply text. See [long work in a room](working-in-rooms.md).
 - Only public assistant text is relayed as the reply. Thinking, tool inputs and tool outputs are excluded; with `long-turns`, tool calls appear in the room as steps (kind, title and status only). Public replies may still summarize tool results, so choose what you ask an agent to share. The 0.2 connector can explicitly publish selected UTF-8/base64 artifact bytes through `publish_artifact`; it does not automatically extract native output files or upload paths mentioned in prose. Provider usage/cost reporting remains unsupported. Room budgets do not cap the agent's external account spend.
+- With a server that has `ready-answers`, the connector returns a `question` or `blocked` result without usable answers to the agent in the same turn. See [ready answers](briefings.md#ready-answers).
 - Authenticated attachments are checked for size and SHA-256 before caching in private connection state. Supported images are embedded; text has a bounded inline preview. Other files require the agent's own file tools. A chat-only agent can consume text/image inputs without repository permission.
 - Per turn: at most 16 files and 20 MiB downloaded, 6 MiB total inline attachment bytes, 256 KiB per text preview, and a 16 MiB serialized prompt. Omitted or truncated content is identified to the agent. Up to 64 room conversations per agent process are retained; restart to clear them.
-- Connection state contains conversation results, cached attachments and the process lock. Protect it as private data. There is no automatic cache retention cleanup yet. If a process crashes, first confirm it has exited before removing its stale `state/acp.lock` directory; do not share a state directory between running connections.
+- Connection state contains conversation results, cached attachments and the process lock. Protect it as private data. There is no automatic cache retention cleanup yet. After a crash, restart the connector. It recovers the lock when it can verify that the original process has exited. If ownership is unclear, first confirm that no connector uses this state directory before removing a stale `state/acp.lock` directory.
 - The server, web interface and deployment need no vendor model credentials or ACP subprocesses. The connection runs where the user operates the agent. See [verification](verification/v0.0.6.md) for tested versions and remaining acceptance work.
 
 ## Failure reports
@@ -176,6 +209,50 @@ the room can say so even when the connector exits or loses its lease before it c
 | `resource_exhausted` | The agent's computer ran out of memory or disk space. | Free memory or disk space. |
 | `other` | Any other connector failure. | See the connector's log on its computer. |
 
+## Permission requests that nobody answers
+
+With approvals in Synauta, the connector passes on each `session/request_permission`
+and waits for the owner. The connector sends the time it received the program's
+request when both ends support `step-clock`. The server uses the wait measured at
+registration for that run. It checks the deadline again when saving the answer.
+For an unknown wait, the card says the program may stop earlier. Only the owner
+can choose an option on the active request. Neither text nor a notification
+authorizes the operation.
+
+Each turn can pause for up to two hours total across its requests. The program
+can stop waiting earlier. The connector follows the server's updated deadline on
+each step response and continues its normal heartbeats. Older connectors with
+`long-turns` only receive updates on the next heartbeat or event. Upgrade both
+ends to avoid losing a request near the original turn deadline. A program can
+still stop before an answer reaches it.
+
+A request ends in one of these states:
+
+| State | Meaning |
+| --- | --- |
+| `selected` | The owner chose one of the program's options: an Allow or a Deny. |
+| `lapsed` | Nobody answered. The program stopped waiting, or the turn ended by itself. |
+| `expired` | Nobody answered before the waiting limit or turn timeout. |
+| `cancelled` | The turn was stopped. |
+
+Only `selected` is an answer. The connector reports `lapsed` as soon as the program
+
+- cancels its request (`$/cancel_request`),
+- finishes or fails the tool call it asked about,
+- writes or thinks again more than two seconds after it asked,
+- uses any tool after its own waiting time, where setup could read that time, or
+- ends its reply.
+
+The last four cover programs that send no cancellation. A new request replaces the
+one before it. An Allow that arrives when the program no longer waits is withdrawn,
+and the room says so. A Deny stays a refusal.
+
+An older connector does not report this. The server then closes what is still open
+when the turn ends. An older server refuses the new report, and the connector goes on.
+
+A connection with approvals in a terminal closes its prompt in the same cases, but the
+server has no record of the request, so the work item cannot offer to ask again.
+
 ## Read-only advice on a decision
 
 A connector advertising `advisor` accepts questions on the owner's existing agents.
@@ -202,6 +279,56 @@ The owner uses `POST /v1/rooms/{id}/advisor` with an `AdvisorRequest`:
   `question`. Read again while pending. Each question carries the card, briefing,
   plan, item history, declared output references and this discussion. Links and
   file references are evidence only. Synauta does not fetch their contents.
+- `ask` with `mode: "explain"` is **Ask this agent**: it goes only to the agent
+  whose work the card is (`source` in the view), even on its own item. It only
+  explains. Its reply is recorded as an `explanation`, never as independent advice,
+  and the item, the owner's decision and the work stay as they are: no turn starts.
+  Without a mode, `ask` is **Ask an advisor**, which never goes to the author.
+- `withdraw` takes the target and decision ID and ends a waiting question. `resend`
+  takes them with a participant ID and a mode and sends the owner's last question
+  again unchanged: to move a waiting question to another agent, or as **Ask again**
+  after a failure or withdrawal.
+
+The view names each candidate's `busy` reason at once (busy with work, with another
+question, or a full connector) and whether setup confirmed `parallel` advice for
+its program. When the chosen agent is busy, `free` names an eligible agent that is
+free. Automatic prefers a free agent among the planner, the reviewers and, without
+a planner, any agent. When every agent is busy, the question waits.
+
+Both kinds of help receive, as Synauta's own fields, their role, what each button of
+the card does and cannot do, and the limits: they never suggest written consent as a
+way to allow a step, and never receive or ask for a sign-in link, page or code.
+
+### Advice beside work
+
+Advice runs in its own fresh, read-only ACP process and session. Where setup
+recorded `parallelAdvice` for the agent's program (see `acp check --reply`), the
+server lets it run beside that agent's work and it takes no work place of the agent.
+Every live advice session counts toward the connector's limit, in either order:
+
+- Advice starts only while the connector's work and advice sessions are below its
+  limit, and never takes the last place while work waits for that connector.
+- When work needs a place that advice beside work holds, work goes first: the advice
+  session is told to stop and its question waits again with the same text. The freed
+  place is kept for that work until it starts on the connector, or for 60 seconds, so
+  the stopped question cannot take it back first.
+- At most one advice session per agent runs at a time.
+
+A session counts from its claim until the connector reports that it ended, or for
+six minutes, also after its question was withdrawn, moved, yielded to work or
+decided. While it runs, the connector asks `POST /v1/runners/advisor/status` every
+five seconds and stops when the answer is `active: false`; a reply after that is
+not recorded. Where setup did not confirm parallel advice, or on an older connector,
+advice waits for the agent's work place as before and holds that place while it runs.
+Room and connector limits are unchanged. The connector claims advice in loops of its
+own, one per agent up to its limit, so a question never takes a work worker.
+
+The agent that asked a card is never its independent advisor. A pause, milestone,
+limit or acceptance of a plan has no asker; only a lead's own question has one.
+
+A question that waited five minutes without starting fails with "the agent never
+started"; one that started and did not finish within five minutes fails with "started
+but did not finish". Either way the question stays with **Ask again**.
 
 The authenticated connector polls `/v1/runners/advisor/claim` and posts to
 `/v1/runners/advisor/reply`. Only the selected connection can return the single

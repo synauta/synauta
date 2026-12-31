@@ -56,7 +56,7 @@ it('keeps uncertain work locked after lease expiry and resolves the exact hold w
   const hold=(await store.admission.holds())[0]!;expect(hold).toMatchObject({uncertain:true,roomId:r1.id,repositoryBindingId:binding.id,runId:w.lease.runId});
   await expect(store.admission.resolve(w.lease.runId,{holdId:randomUUID(),confirmedStopped:true,resolution:'Checked'})).rejects.toThrow('hold_not_found');
   await store.admission.resolve(w.lease.runId,{holdId:hold.id,confirmedStopped:true,resolution:'Confirmed stopped and checked checkout'});const next=(await b.claim())!;
-  await store.admission.resolve(w.lease.runId,{holdId:hold.id,confirmedStopped:true,resolution:'Repeated confirmation'});expect((await store.admission.holds())[0]?.runId).toBe(next.lease.runId);
+  await expect(store.admission.resolve(w.lease.runId,{holdId:hold.id,confirmedStopped:true,resolution:'Repeated confirmation'})).rejects.toThrow('hold_already_resolved');expect((await store.admission.holds())[0]?.runId).toBe(next.lease.runId);
   const audit=(await pool.query('SELECT * FROM execution_allocations WHERE id=$1',[hold.id])).rows[0];expect(audit.resolved_by).toBe(store.ownerId);expect(audit.released_at).toBeInstanceOf(Date);
 });
 it('retains capacity after an uncertain completion and accepts fenced late quiescence without replaying a result',async()=>{

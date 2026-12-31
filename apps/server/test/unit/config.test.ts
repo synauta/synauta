@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { databaseConfig, serverConfig } from '../../src/config.js';
+import { databaseConfig, mcpEnabled, serverConfig } from '../../src/config.js';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, {recursive: true, force: true}))); });
@@ -18,6 +18,13 @@ it('fails closed for absent, unreadable and malformed credentials without reveal
   await writeFile(file, 'b'.repeat(64));
   expect(serverConfig({OWNER_TOKEN_FILE: file}).host).toBe('127.0.0.1');
   expect(() => serverConfig({OWNER_TOKEN_FILE: file, PORT: '0'})).toThrow('Invalid port');
+});
+
+it('has the MCP server on by default, with one switch that every way to start it passes on', async () => {
+  for (const env of [{}, {SYNAUTA_MCP_ENABLED: ''}, {SYNAUTA_MCP_ENABLED: 'true'}]) expect(mcpEnabled(env)).toBe(true);
+  for (const value of ['false', 'off', '0', 'no', 'False']) expect(mcpEnabled({SYNAUTA_MCP_ENABLED: value})).toBe(false);
+  for (const file of ['compose.yaml', 'deploy/compose.yaml'])
+    expect(await readFile(new URL(`../../../../${file}`, import.meta.url), 'utf8')).toContain('SYNAUTA_MCP_ENABLED: "${SYNAUTA_MCP_ENABLED:-true}"');
 });
 
 it('loads OAuth credentials only from a separate private file and fails closed for partial setup', async () => {

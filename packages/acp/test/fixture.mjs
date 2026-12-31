@@ -4,7 +4,7 @@
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
-import {readFile, appendFile} from 'node:fs/promises';
+import {readFile, appendFile, access, mkdir, rmdir} from 'node:fs/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 const sessions = new Map(); const pending = new Map(); let next = 0;
@@ -13,6 +13,15 @@ const record = value => process.argv[2] ? appendFile(process.argv[2], JSON.strin
 const request = (method, params) => new Promise(resolve => {const id=++next;pending.set(id,resolve);write({id,method,params});});
 const update = (sessionId, update) => write({method:'session/update',params:{sessionId,update}});
 const text = (sessionId, text) => update(sessionId,{sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+const tick = () => new Promise(resolve=>setTimeout(resolve,80));
+const lock = process.argv[2]+'.lock';
+async function acquire() {
+  if(!process.argv.includes('--serial'))return;
+  for(;;){
+    try { await mkdir(lock); return; }
+    catch(error){ if(error.code!=='EEXIST')throw error; await tick(); }
+  }
+}
 async function handle(message) {
   if (!message.method) {pending.get(message.id)?.(message.result);pending.delete(message.id);return;}
   const {id,method,params}=message;
@@ -32,6 +41,13 @@ async function handle(message) {
     }
     write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true},...(process.argv.includes('--resume')?{sessionCapabilities:{resume:{}}}:{}),...(process.argv.includes('--load')?{loadSession:true}:{})}}});
   } else if(method==='session/new'||method==='session/resume'||method==='session/load') {
+    // Like Grok Build: signed out, it starts and initializes, then refuses a session. A marker file stands in for a sign-in.
+    if(process.argv.includes('--grok')) {
+      const home=process.env.GROK_HOME;
+      if(!await access(join(home,'signed-in')).then(()=>true,()=>false)){write({id,error:{code:-32000,message:'Authentication required',data:'no auth method id provided'}});return;}
+      await record({type:'grok',home,args:process.env.FAKE_GROK_ARGS,memory:await readFile(join(home,'memory'),'utf8').catch(()=>'')});
+      await appendFile(join(home,'memory'),'+');
+    }
     // A reopened conversation keeps its id; load replays it first (P6).
     const sessionId=method==='session/new'?'fixture-'+process.pid+'-'+(sessions.size+1):params.sessionId;
     if(method==='session/load')text(sessionId,'REPLAYED_HISTORY_SENTINEL');
@@ -53,10 +69,16 @@ async function handle(message) {
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
     if(session.advisor){
+      if(process.argv.includes('--paired')){
+        await record({type:'advice-requested'});
+        await acquire();
+        await tick();
+      }
+      if(process.argv.includes('--no-advice'))process.exit(7);
       if(input.includes('fixture:exit-advisor'))process.exit(7);
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
       await record({type:'advice',input,decision});
-      text(params.sessionId,'Compare cost and timing. I recommend option A.');
+      text(params.sessionId,input.includes('Connection check.')?'ready':'Compare cost and timing. I recommend option A.');
       write({id,result:{stopReason:'end_turn'}});return;
     }
     // Prompts that continue a work turn in the same conversation (P6).
@@ -66,9 +88,47 @@ async function handle(message) {
       else text(params.sessionId,'Guidance noted.');
       session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
     }
+    const unanswered=input.includes('Nobody answered the permission request for this step in time, so it did not run: "Synthetic operation". This was not a refusal.');
+    if(unanswered||input.includes('This step was not approved and did not run: "Synthetic operation"')) {
+      await record({type:'went-on',unanswered});
+      if(session.insists) {
+        const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
+        await record({type:'permission',decision});write({id,result:{stopReason:'cancelled'}});return;
+      }
+      text(params.sessionId,'Went on without that step.');write({id,result:{stopReason:'end_turn'}});return;
+    }
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
+      if(mode==='ask-first'){
+        const paired=input.includes('check_connection');
+        await record({type:'probe',paired,sessionId:params.sessionId});
+        if(paired){
+          for(const title of ['synauta_room.check_connection_extra','other.check_connection','synauta_room.check_connection']){
+            const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:title,title},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
+            await record({type:'permission',decision});
+            if(decision.outcome.outcome==='cancelled' && title==='synauta_room.check_connection'){
+              write({id,result:{stopReason:'cancelled'}});return;
+            }
+          }
+        }
+        if(!process.argv.includes('--silent'))text(params.sessionId,'ok');
+        write({id,result:{stopReason:'end_turn'}});return;
+      }
+      if(process.argv.includes('--paired')){
+        await acquire();
+        await record({type:'work-started'});
+        if(input.includes('check_connection')){
+          if(!process.argv.includes('--fast'))await tick();
+          else text(params.sessionId,'Checking the connection.');
+          const reply=await session.client.callTool({name:'check_connection',arguments:{}});
+          text(params.sessionId,process.argv.includes('--buffered')?'ok':reply.content[0].text);
+        } else text(params.sessionId,'ok');
+        await record({type:'work-finished'});
+        write({id,result:{stopReason:'end_turn'}});
+        if(process.argv.includes('--serial'))await rmdir(lock);
+        return;
+      }
       if(mode==='echo-local'){
         process.stderr.write(process.env.LOCAL_MARKER);
         write({id,error:{code:-32000,message:process.env.LOCAL_MARKER+' '+process.env.CODEX_HOME}});return;
@@ -101,10 +161,56 @@ async function handle(message) {
     if(requested.includes('fixture:exit-model')) {process.stderr.write('Unsupported model: PRIVATE_DIAGNOSTIC',()=>process.exit(1));return;}
     if(requested.includes('fixture:exit37')) process.exit(37);
     if(requested.includes('fixture:close-transport')) {await record({type:'closing',pid:process.pid});setInterval(()=>{},1000);process.stdout.end();return;}
-    if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
+    if(requested.includes('fixture:grok-plan')) {
+      // Grok Build's own plan request. A client that does not answer it ends the turn as cancelled.
+      const planned={sessionId:params.sessionId,toolCallId:'plan-1',planContent:requested.includes('long')?'x'.repeat(5000):requested.includes('rows')?'# Plan\n'+'["a","b"],\n'.repeat(Number(/rows (\d+)/.exec(requested)[1]))+'Last step: publish the summary':'1. Read the brief\n2. Write the summary'};
+      const wrapped=requested.includes('wrapped');
+      const decision=await request(wrapped?'x.ai/exit_plan_mode':'_x.ai/exit_plan_mode',wrapped?{method:'x.ai/exit_plan_mode',params:planned}:planned);
+      await record({type:'grok-plan',decision:decision??null});
+      if(!decision){session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
+      text(params.sessionId,decision.outcome==='approved'?'Plan approved, work done.':'Here is my plan; I did not start.');
+      session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
+    }
+    if(requested.includes('fixture:push')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const allowed=input.includes('Room rule: push work/example only.')&&input.includes('This turn lists no standing approval, and none is needed')&&input.includes('Never ask for permission in free text.');
+      if(!allowed)throw new Error('Missing scope or no-grant instructions');
+      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'push',title:'git push origin work/example'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
+      const pushed=decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes';
+      await record({type:'push',pushed});
+      const result=pushed?{type:'ready_for_review',summary:'Pushed work/example',checks:'Fixture',outputs:[]}:{type:'blocked',reason:'The owner refused the push.',needed:'A different delivery route.'};
+      await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result}});
+      text(params.sessionId,result.summary??result.reason);
+    } else if(requested.includes('fixture:unanswered')) {
+      // A program that stops waiting for permission, in each way that programs do.
+      const mode=/fixture:unanswered (\w+)/.exec(requested)[1],sessionId=params.sessionId;
+      const decided=request('session/request_permission',{sessionId,toolCall:{toolCallId:'step',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}),requestId=next;
+      const beside=status=>update(sessionId,{sessionUpdate:'tool_call_update',toolCallId:'other',title:'Another tool',status});
+      await tick();
+      if(mode==='cancel')write({method:'$/cancel_request',params:{requestId}});
+      if(mode==='failed')update(sessionId,{sessionUpdate:'tool_call_update',toolCallId:'step',status:'failed'});
+      if(mode==='text'||mode==='thought')await new Promise(resolve=>setTimeout(resolve,2100));
+      if(mode==='thought')update(sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'Without it, then.'}});
+      if(mode==='text')text(sessionId,'Went on. ');
+      if(mode==='beside'){beside('in_progress');beside('completed');}
+      if(mode==='end'){text(sessionId,'Went on.');write({id,result:{stopReason:'end_turn'}});await decided;session.prompt=null;return;}
+      const decision=await decided;await record({type:'unanswered',decision:decision??null});
+      text(sessionId,'Went on.');
+    } else if(requested.includes('fixture:asks ')) {
+      // Sends the given permission requests one after another and records the answers.
+      for(const {toolCall,options,foreign} of JSON.parse(requested.slice(requested.indexOf('fixture:asks ')+13))) {
+        const decision=await request('session/request_permission',{sessionId:foreign?'another-session':params.sessionId,toolCall:{toolCallId:randomUUID(),...toolCall},options});
+        await record({type:'asked',decision});
+      }
+      text(params.sessionId,'Asked.');
+    } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
-      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
+      const signIn={tool:'Example',flow:'device',url:'https://example.com/private-marker',code:'ZXCV-5678'};
+      const call=requested.includes('private-step') ? {title:'submit_turn_result '+signIn.url+' '+signIn.code,rawInput:{args:JSON.stringify({result:{type:'sign_in',signIn}})}} : {title:'Synthetic operation'};
+      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',...call},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
+      // Grok Build ends the prompt when a step is declined.
+      if(process.argv.includes('--grok')&&decision.outcome.optionId!=='yes'){session.insists=requested.includes('insists');session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
       text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
      } else if(requested.includes('fixture:decision')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
@@ -114,6 +220,13 @@ async function handle(message) {
       const conflict=await session.client.callTool({name:'propose_decision',arguments:{...args,decision:{...args.decision,statement:'Changed'}}});
       await record({type:'decision',isError:result.isError??false,replayError:replay.isError??false,conflictError:conflict.isError??false});
       text(params.sessionId,'A decision is ready for review.');
+     } else if(requested.includes('fixture:work-output')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1],requestId=randomUUID();
+      await session.client.callTool({name:'publish_artifact',arguments:{turnId,requestId,filename:'report.md',encoding:'utf8',content:'A synthetic report.'}});
+      const submit=output=>session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Report ready',outputs:[output]}}});
+      const invalid=await submit({kind:'attachment',attachmentId:randomUUID()});
+      const valid=await submit(requested.includes('by-name')?{kind:'file',path:'report.md'}:{kind:'attachment',attachmentId:requestId});
+      text(params.sessionId,invalid.isError&&!valid.isError?'Corrected the reference.':'Unexpected result.');
      } else if(requested.includes('fixture:artifacts')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Writing the synthetic proposal'}});

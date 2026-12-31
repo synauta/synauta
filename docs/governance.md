@@ -29,7 +29,7 @@ numbered version. A Council keeps the version it started with, and every decisio
 records its version. A stricter save (lower budget or time limit, a removed role)
 stops Councils that started under looser rules. Saving rules never changes agent
 credentials or permissions. Agents can suggest a rule change as a decision; it
-reaches your Decision Inbox, and you apply it by editing the rules yourself.
+reaches your **Inbox**, and you apply it by editing the rules yourself.
 
 ## Owner flow
 
@@ -40,7 +40,8 @@ reaches your Decision Inbox, and you apply it by editing the rules yourself.
 3. Open the room to follow the ordinary task discussion. The connector must support
    the `governance-decisions` capability; old connectors can still do ordinary
    room work. Offline waiting uses existing admission rules.
-4. Review **Decisions** in the sidebar **Inbox**. It shows classification inputs and traceability.
+4. Decide the Council's proposals in the **Inbox**, or in their room under
+   **Needs you**. The card shows classification inputs and traceability.
    Approve, Reject or Ask records planning judgment. It does not grant permission
    for deployment, spending, messages or an agent's terminal operation.
 
@@ -72,8 +73,8 @@ automatically.
 
 ## Specific action approvals
 
-**Approval Inbox** is separate from the planning Decision Inbox. A governed task
-can request one L2 action with an operation name, exact JSON parameters, stated
+An action approval is a card of its own in the **Inbox** and in its room, separate
+from the Council's decisions. A governed task can request one L2 action with an operation name, exact JSON parameters, stated
 cost, rationale and continuation instructions. The server classifies the decision;
 L3 actions and malformed decisions are refused. The request defaults to a 24-hour
 expiry, bounded to one minute through 24 hours. Expiry never grants permission.
@@ -83,14 +84,15 @@ The connector must negotiate `action-approvals`. The agent calls
 leaving operations in flight. Only a successful, quiescent completion parks the
 task. It releases its lease, capacity and repository hold; uncertain execution
 keeps the existing hold and resolution procedure. An ordinary **Continue** cannot
-bypass the Approval Inbox. Room repository rebinding and connector repository
+bypass the approval. Room repository rebinding and connector repository
 remapping remain blocked while the task is parked.
 
-Open the compact room link or the sidebar **Inbox**. Review the
+Open the card in the room or in the **Inbox**, or follow a notification's link to it. Review the
 requester, category, cost (including unknown), dissent, expiry and exact parameters.
 Confirm that review before **Approve this action once**, or reject with a reason.
-Only the first valid owner decision takes effect. The page refreshes outcomes and
-has an option to include decided requests. A link requires sign-in and never
+Only the first valid owner decision takes effect. The card then
+leaves both places. **Earlier actions and Council decisions** at the end of the Inbox
+keeps what was decided. A link to a decided request says so. A link requires sign-in and never
 approves by itself; a short-lived internal return destination survives sign-in.
 
 The dispatcher returns approval, rejection or expiry in a fresh turn of the same
@@ -176,7 +178,11 @@ After downtime, one catch-up digest covers changes since the prior cutoff rather
 than sending every missed day's email. Frozen historical reports are not rewritten.
 
 In-app digests need no outbound provider. Optional email and signed Webhook
-notifications cover digests and action-approval requests/outcomes. They do not yet
+notifications cover digests, action-approval requests and outcomes, and open
+agent step requests. A step generates one request per enabled channel with
+the agent name, room name and a link to the room. It omits the operation,
+arguments, options and item title. There is no step outcome notification.
+These channels do not yet
 notify platform trial-access approvals. Destinations are configured privately by
 the operator; the workspace owner must then enable each channel. The UI displays
 the recipient or Webhook origin. Changing a destination invalidates old consent;

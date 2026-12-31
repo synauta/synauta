@@ -43,13 +43,13 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.4.4` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.4.4` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.4.4` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.4.4` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.4.4` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.4.4` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.4.4` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.4.5` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.4.5` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.4.5` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.4.5` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.4.5` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.4.5` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.4.5` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
@@ -80,7 +80,7 @@ All six product workspace packages, the root connector version, CLI `--version`,
 
 These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The Homebrew tap records the packaged connector version and checksum; it does not introduce another runner version. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
-Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [release history](https://github.com/synauta/synauta/releases) distinguish accepted capabilities from published artifacts.
+Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. The same holds for Grok Build and the `grok` kind, new in 0.4.5. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [release history](https://github.com/synauta/synauta/releases) distinguish accepted capabilities from published artifacts.
 
 ## Historical npm licensing
 

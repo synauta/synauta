@@ -43,6 +43,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/governance/waiting
     GET /v1/work
     GET /v1/work/:id
+    GET /v1/codes/:code
     POST /v1/work/:id/stop
     POST /v1/work/:id/notes
     POST /v1/work/:id/guidance
@@ -51,6 +52,10 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/plans/:id/history
     POST /v1/plans/:id/revise`),
   ...list('some', `
+    POST /v1/rooms
+    GET /v1/room-options
+    GET /v1/integrations/contitext/projects
+    POST /v1/rooms/:id/contitext/save
     POST /v1/rooms/:id/work
     POST /v1/rooms/:id/plans
     POST /v1/work/:id/decision
@@ -65,10 +70,22 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/plans/:id/control
     POST /v1/plans/:id/answer`),
   ...list('refuse', `
-    POST /v1/rooms
+    GET /v1/inbox
+    GET /v1/templates
+    POST /v1/templates
+    GET /v1/templates/:id
+    PATCH /v1/templates/:id
+    GET /v1/templates/:id/versions
+    POST /v1/templates/:id/archive
+    POST /v1/templates/:id/copy
+    GET /v1/templates/:id/export
+    POST /v1/templates/import
+    GET /v1/rooms/:id/template-update
+    POST /v1/rooms/:id/template-update
     PATCH /v1/rooms/:id
     POST /v1/rooms/:id/participants
     PATCH /v1/rooms/:id/participants/:participant
+    GET /v1/chains/paused
     POST /v1/rooms/:id/chains/:chain/continue
     POST /v1/rooms/:id/schedule-preview
     POST /v1/rooms/:id/tasks
@@ -78,6 +95,8 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/rooms/:id/schedules/:item/actions
     POST /v1/rooms/:id/advisor
     GET /v1/rooms/:id/contitext
+    GET /v1/rooms/:id/contitext/recording
+    POST /v1/work/:id/sign-in-link
     POST /v1/work/:id/undo-delegation
     PUT /v1/work/:id/checks-not-required
     POST /v1/work/:id/extend
@@ -117,7 +136,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/integrations/contitext
     DELETE /v1/integrations/contitext
     POST /v1/integrations/contitext/link
-    GET /v1/integrations/contitext/projects
+    GET /v1/integrations/contitext/readers
     PUT /v1/integrations/contitext/default
     GET /v1/governance
     PUT /v1/governance
@@ -143,6 +162,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/runners/register
     POST /v1/runners/reply-checks
     POST /v1/runners/advisor/claim
+    POST /v1/runners/advisor/status
     POST /v1/runners/advisor/reply
     POST /v1/runners/agent-requests
     POST /v1/runners/agent-requests/poll
@@ -187,7 +207,7 @@ export async function assistantRequest(c: Context, next: () => Promise<void>, by
   }
   await asAssistant(by, next);
   if (c.res.headers.get('content-type')?.startsWith('application/json')) {
-    const text = JSON.stringify(forAssistant(await c.res.json()));
+    const text = JSON.stringify(forAssistant(await c.res.json(), by.mcp));
     c.res = new Response(text, {status: c.res.status, headers: c.res.headers});
   }
   return undefined;
@@ -199,19 +219,24 @@ const ELSEWHERE = new Set(['waiting_for_fair_turn', 'waiting_for_connector', 'wa
  * A view without what an assistant must not learn: that other rooms keep an agent busy, the details of a step an agent
  * asks permission for, and the code and page of a sign-in, which are the owner's to use.
  */
-export function forAssistant(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(forAssistant);
+export function forAssistant(value: unknown, hideSignIn = false): unknown {
+  if (Array.isArray(value)) return value.map(v => forAssistant(v, hideSignIn));
   if (!value || typeof value !== 'object') return value;
+  if ('signIn' in value && value.signIn && typeof value.signIn === 'object' && 'flow' in value.signIn && (hideSignIn || value.signIn.flow === 'link')) {
+    if ('pending' in value) return forAssistant({...value, signIn: null, decision: null, briefing: null, pending: {kind: 'sign_in', detail: 'Sign-in pending.'}}, hideSignIn);
+    return null; // A historical turn may have no public result.
+  }
   return Object.fromEntries(Object.entries(value).flatMap(([key, v]): [string, unknown][] => {
     if (['waitReason', 'reason', 'errorCode'].includes(key) && ELSEWHERE.has(v as string)) return [[key, 'waiting_for_agent']];
     if (key === 'stepApprovals' && Array.isArray(v)) return [[key, v.map(withoutStep)]];
+    if ((key === 'missedSteps' || key === 'stepRequests') && Array.isArray(v)) return [[key, v.map(withoutStep)]];
     if (key === 'signIn' && v && typeof v === 'object') {
       // The card has both fields always; an agent's result has them only when it sent them.
       const shown = Object.entries(v).filter(([k]) => k !== 'url' && k !== 'code');
       return [[key, {...Object.fromEntries(shown), ...'requestId' in v ? {url: null, code: null} : {}}]];
     }
-    return [[key, forAssistant(v)]];
+    return [[key, forAssistant(v, hideSignIn)]];
   }));
 }
-/** A step approval as an assistant sees it: that an agent waits for the owner, not what it asks. */
-export const withoutStep = <T extends object>(step: T) => ({...step, title: 'An agent asks the owner for permission.', detail: '', options: []});
+/** A step approval, open or missed, as an assistant sees it: that an agent waits for the owner, not what it asks. */
+export const withoutStep = <T extends object>(step: T) => ({...step, title: 'An agent asks the owner for permission.', detail: '', ...'options' in step ? {options: []} : {}});

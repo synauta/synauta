@@ -56,7 +56,7 @@ const owner = [{ ownerBearer: [] }, { browserSession: [] }];
 export function isRunnerRoute(method: string, path: string) {
   return (
     (method === 'POST' &&
-      (/^\/v1\/runners\/(advisor\/(claim|reply)|register|reply-checks|agent-requests(\/poll)?|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
+      (/^\/v1\/runners\/(advisor\/(claim|reply|status)|register|reply-checks|agent-requests(\/poll)?|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
         /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle|consume-approval|step-approvals(\/[a-f0-9-]{36})?))$/.test(
           path,
         ))) ||
@@ -87,6 +87,9 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
   app.openapi(createRoute({method:'post',path:'/v1/runners/advisor/claim',security:machine,
     request:{body:body(z.strictObject({}))},responses:{...errors,200:json(AdvisorJob.nullable())}}),
     async c=>c.json(await advisor.claim(await runners.authenticate(c.req.raw)),200));
+  app.openapi(createRoute({method:'post',path:'/v1/runners/advisor/status',security:machine,
+    request:{body:body(z.strictObject({id:EntityId}))},responses:{...errors,200:json(z.object({active:z.boolean()}))}}),
+    async c=>c.json({active:await advisor.active(await runners.authenticate(c.req.raw),(c.req.valid('json') as {id:string}).id)},200));
   app.openapi(createRoute({method:'post',path:'/v1/runners/advisor/reply',security:machine,
     request:{body:body(AdvisorReply)},responses:{...errors,200:json(z.object({accepted:z.boolean()}))}}),
     async c=>c.json({accepted:await advisor.reply(await runners.authenticate(c.req.raw),AdvisorReply.parse(c.req.valid('json')))},200));
@@ -278,6 +281,7 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
             false,
           );
           if (run.cancel_requested) throw new DomainError('run_cancelled', 409);
+          if (run.issuing_sign_in) throw new DomainError('file_output_unavailable', 409);
           if(!(run.runner_capabilities as {fileOutput?:boolean})?.fileOutput)throw new DomainError('file_output_unavailable',409);
           await client.query(
             'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',

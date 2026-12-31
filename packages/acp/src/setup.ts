@@ -8,11 +8,11 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput, type ReplyResult } from '@synauta/contracts';
+import { WORK_LIMIT_DEFAULTS, PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput, type ReplyResult } from '@synauta/contracts';
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
 import { agentEnvironment, privateValues, stateEnvironment } from './environment.js';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
-import { AcpExecutor } from './adapter.js';
+import { AcpExecutor, hermesTimeout } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
 // A `synauta connect` request, approved in a signed-in browser. Only the credential's hash leaves this computer.
@@ -54,7 +54,9 @@ async function savePrivate(path: string, value: string) {
 type SelectedAgent = {name: string; kind: PairingAgentInput['kind']; config: AgentConfig};
 type Ask = (question: string, fallback?: string) => Promise<string>;
 
-const LABEL = {codex:'Codex',claude:'Claude Code',hermes:'Hermes',custom:'Custom ACP program'} as const;
+const LABEL = {codex:'Codex',claude:'Claude Code',hermes:'Hermes',grok:'Grok Build',custom:'Custom ACP program'} as const;
+/** What to do on this computer when setup does not find Grok Build. */
+const GROK_MISSING = 'Grok Build was not found. To add it, install it (https://docs.x.ai/build/overview), sign in with: grok login, then run setup again in a new terminal.';
 /** A short lowercase label for this computer, used to name its agents. */
 export function machineSlug(name: string) {
   return name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60) || 'computer';
@@ -95,6 +97,9 @@ export async function detectAgents(cwd: string, find = findExecutable, hermesHom
   }
   const hermes = await find('hermes');
   if (hermes) found.push(...await hermesAgents(hermes, cwd, resolve(hermesHome)));
+  // Grok Build speaks ACP itself: no adapter. Its own settings decide models and permissions.
+  const grok = await find('grok');
+  if (grok) found.push({kind:'grok', label:LABEL.grok, config:{command:grok,args:['agent','stdio'],cwd}, missing:null});
   return found;
 }
 /** A Hermes profile names its agent (studio-hermes-qa); the default profile keeps studio-hermes. */
@@ -139,9 +144,18 @@ async function chooseMemory(ask: Ask, agent: SelectedAgent) {
   const {name, kind, config} = agent;
   if (kind === 'hermes') return;
   const choice = (await ask(`${name}: shared (use existing memory and sign-in) or own (another agent with its own memory)?`, 'shared')).toLowerCase();
-  if (choice === 'shared') return;
+  if (choice === 'shared') {
+    // A folder chosen in this terminal is unknown to the background service, which would
+    // use the default folder and its account. Keep the choice; only the path is saved.
+    if (kind === 'grok' && process.env.GROK_HOME) {
+      const folder = resolve(process.env.GROK_HOME);
+      config.env = agentEnvironment.parse({GROK_HOME:folder});
+      console.info(`  ${name} uses the Grok folder set in this terminal, also in the background: GROK_HOME=${quoteArgument(folder)}`);
+    }
+    return;
+  }
   if (choice !== 'own') throw new Error('Choose shared or own.');
-  const variable = kind === 'codex' ? 'CODEX_HOME' : kind === 'claude' ? 'CLAUDE_CONFIG_DIR'
+  const variable = kind === 'codex' ? 'CODEX_HOME' : kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : kind === 'grok' ? 'GROK_HOME'
     : await ask('State folder environment variable supported by this program (name only)');
   const parent = join(userPaths().data, 'agent-state');
   const folder = join(parent, config.instanceId);
@@ -151,8 +165,10 @@ async function chooseMemory(ask: Ask, agent: SelectedAgent) {
   await mkdir(folder, {mode:0o700});
   const assignment = `${variable}=${quoteArgument(folder)}`;
   const command = config.harness ? `${assignment} ${quoteArgument(config.harness.executable)}${kind === 'codex' ? ' login' : '\n    Then type /login.'}`
+    : kind === 'grok' ? `${assignment} ${quoteArgument(config.command)} login`
     : `export ${assignment}\n    Then run the program’s sign-in command in that terminal.`;
   console.info(`Sign in once for ${name} in a separate terminal before continuing. Never enter credentials here.\n    ${command}`);
+  if (kind === 'grok') console.info('  Its sign-in, settings, conversations and memory stay in that folder. Grok still reads your ~/.claude and ~/.cursor settings; docs/agent-setup.md says how to turn most of that off.');
 }
 
 function describeAgent({name,kind,config}: SelectedAgent) {
@@ -173,6 +189,7 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   console.info(`  ${ready.length+1}. Custom ACP program`);
   const missing = detected.filter(agent => !agent.config);
   for (const agent of missing) console.info(`  (${agent.label} was found, but ${agent.missing}.)`);
+  if (!detected.some(agent => agent.kind === 'grok')) console.info(`  (${GROK_MISSING})`);
   const packages = missing.flatMap(agent => agent.install ? [agent.install] : []);
   if (packages.length) console.info(`  To include ${packages.length === 1 ? 'it' : 'them'}, run this, then run setup again (it uses the agent's existing sign-in):\n    npm install -g ${packages.join(' ')}`);
   // Explicit selection prevents accidentally connecting every private profile.
@@ -219,6 +236,14 @@ export async function startSetup(server: string, deviceName: string, agents: Sel
   await savePrivate(join(directory,'setup.json'),JSON.stringify(pending,null,2)+'\n');
   return directory;
 }
+/** A server from before Grok Build had its own kind refuses the whole request as invalid: say so. */
+async function requestAgents(server: string, path: string, body: {agents: {kind: string}[]}, token: string | undefined, fetcher: typeof fetch) {
+  try { return await request(server, path, body, token, fetcher); }
+  catch (error) {
+    if (error instanceof Error && error.message === 'Pairing invalid_request (HTTP 400).' && body.agents.some(agent => agent.kind === 'grok')) throw new Error('This Synauta server is older than this connector and does not know Grok Build. Nothing was connected. Update the server, then run setup again; or run setup again now without Grok Build.', {cause: error});
+    throw error;
+  }
+}
 async function request(server: string, path: string, body: object, token?: string, fetcher: typeof fetch = fetch): Promise<unknown> {
   let response: Response;
   try { response = await fetcher(new URL(path,server), {method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{'content-type':'application/json',...(token ? {authorization:'Bearer '+token} : {})},body:JSON.stringify(body)}); }
@@ -241,7 +266,7 @@ export async function claimSetup(directory: string, fetcher: typeof fetch = fetc
   const {pending} = await loadSetup(directory);
   const fingerprint = pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
   if (!pending.pairingId) {
-    const result = DeviceRequestCreated.parse(await request(pending.server,'/v1/device-requests',pending.claim,undefined,fetcher));
+    const result = DeviceRequestCreated.parse(await requestAgents(pending.server,'/v1/device-requests',pending.claim,undefined,fetcher));
     if (result.fingerprint !== fingerprint) throw new Error('Pairing fingerprint mismatch.');
     pending.pairingId = result.id;
     await savePrivate(join(directory,'setup.json'),JSON.stringify(pending,null,2)+'\n');
@@ -308,27 +333,69 @@ async function reconnected(directory: string, replaces: string | undefined, ids:
     return connection.instances?.some(i => ids.includes(i.id)) ? replaces : null;
   } catch { return null; }
 }
+type Confirm = (question: string) => Promise<string>;
+
+export async function checkWaits(agents: AgentConfig[], confirm?: Confirm, print = console.error) {
+  const turn = WORK_LIMIT_DEFAULTS.turnSeconds;
+  const waits = new Map<string, number | null>();
+  for (const agent of agents) {
+    const name = agent.setup?.name ?? agent.instanceId;
+    let wait = await hermesTimeout(agent);
+    const comparison = wait === null ? 'unknown, cannot compare with' :
+      wait + 's, ' + (wait < turn ? 'shorter than' : wait === turn ? 'equal to' : 'longer than');
+    print(`${name}: permission wait ${comparison} the default work turn of ${turn}s.`);
+    if (wait !== null && wait < turn) {
+      if (!confirm) print('Run this check in a terminal to raise the wait. No setting changed.');
+      else if ((await confirm(`Raise Hermes approvals.timeout for ${name} from ${wait}s to ${turn}s for all uses of this profile? Type yes to change it`)).trim().toLowerCase() === 'yes') {
+        // Do not overwrite a different value set during the question.
+        if (await hermesTimeout(agent) === wait) await hermesTimeout(agent, true);
+        wait = await hermesTimeout(agent);
+        print(wait === turn ? `Verified approvals.timeout at ${turn}s. Restart running agents to use it.` :
+          `Could not confirm the change. Current wait: ${wait === null ? 'unknown' : wait + 's'}.`);
+      }
+    }
+    waits.set(agent.instanceId, wait);
+  }
+  return waits;
+}
+
+export async function terminalWaits(config: AcpConfig) {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) return checkWaits(config.agents);
+  const terminal = createInterface({input:process.stdin, output:process.stderr});
+  const closed = new AbortController();
+  terminal.on('close', () => closed.abort());
+  terminal.on('SIGINT', () => terminal.close());
+  try {
+    return await checkWaits(config.agents, question =>
+      terminal.question(question + ' [no]: ', {signal:closed.signal}).catch(() => ''));
+  } finally { terminal.close(); }
+}
+
 export async function checkSetup(file: string) {
   const config = loadAcpConfig(file); const executor = new AcpExecutor(config,terminalPermission);
   const cancelled = new AbortController();
   const stop = () => {cancelled.abort();void executor.close();};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);process.once('SIGHUP',stop);
   try {
-    await executor.start(); console.info('Agents started. Asking each for a one-word reply to check it works…');
+    const waits = await terminalWaits(config);
+    await executor.start(true, waits);
+    console.info('Checking each agent with one work reply and, where capacity allows, one read-only advice reply. Both can use your allowance.');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
     const failed = await checkReplies(config, executor, cancelled.signal, {report: reportReplies(config)});
     if (failed) console.info(`The connection is saved and the working agents are available. After fixing the above, check again with: ${commandName()} acp check --reply --config ${quoteArgument(file)}`);
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
 /** Asks every agent for a reply and prints the result with a fix for known problems. Returns the number that failed. */
-export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, {timeoutMs = 120000, print = console.info, browser = detectBrowser, report = async () => {}}: {timeoutMs?: number; print?: (line: string) => void; browser?: typeof detectBrowser; report?: ReportReply} = {}) {
+export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe' | 'saveAdviceCheck'>, signal: AbortSignal, {timeoutMs = 120000, print = console.info, browser = detectBrowser, report = async () => {}}: {timeoutMs?: number; print?: (line: string) => void; browser?: typeof detectBrowser; report?: ReportReply} = {}) {
   let failed = 0;
   for (const agent of config.agents) {
-    const program = agent.harness ? LABEL[agent.harness.kind] : basename(agent.command);
+    const kind = agent.harness?.kind ?? (agent.setup?.kind === 'grok' ? 'grok' : undefined);
+    const program = kind ? LABEL[kind] : basename(agent.command);
     // Several agents can run one program, so name the agent too.
     const label = agent.setup?.name ? `${agent.setup.name} (${program})` : program;
+    let supported = false;
     try {
-      await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
+      await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), ok => { supported = ok; });
       print(`  ✓ ${label} replied.`);
       await report(agent.instanceId, 'replied');
       const found = await browser(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => undefined);
@@ -339,11 +406,14 @@ export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor
       if (!signal.aborted) await report(agent.instanceId, replyResult(reason));
       // Agent errors can echo even a truncated value. Keep only the known fix.
       print(`  ✗ ${label} did not reply: ${privateValues(agent).length ? 'Check the agent and its local settings.' : reason}`);
-      const fix = agentFix(agent.harness?.kind, agent.harness?.executable ?? agent.command, reason);
-      if (fix && agent.setup?.memory === 'own' && /sign in|login/i.test(fix)) {
-        print(`    Sign in to ${agent.setup.name} with ${agent.setup.stateVariable} set to its folder from acp.json. Use the program’s own terminal login.`);
+      const fix = agentFix(kind, agent.harness?.executable ?? agent.command, reason);
+      const variable = agent.setup?.stateVariable ?? (kind === 'grok' && agent.env?.GROK_HOME ? 'GROK_HOME' : undefined);
+      if (fix && variable && /sign in|login/i.test(fix)) {
+        print(`    Sign in to ${agent.setup?.name ?? program} with ${variable} set to its folder from acp.json. Use the program’s own terminal login.`);
       } else if (fix) print(`    Fix: ${fix}`);
     }
+    await executor.saveAdviceCheck(agent, supported);
+    print(`    ${label}: ${supported ? 'read-only advice replied alongside work' : 'parallel advice unverified, advice stays queued'}.`);
   }
   return failed;
 }
@@ -365,12 +435,13 @@ export function reportReplies(config: AcpConfig, fetcher: typeof fetch = fetch):
   };
 }
 /** A command or step for agent problems seen in practice, or null. */
-export function agentFix(kind: 'claude' | 'codex' | undefined, executable: string, reason: string): string | null {
+export function agentFix(kind: 'claude' | 'codex' | 'grok' | undefined, executable: string, reason: string): string | null {
   const text = reason.toLowerCase();
   if (kind === 'claude' && /too old|update it to/.test(text)) return executable.includes('/Caskroom/') || executable.startsWith('/opt/homebrew/') || executable.startsWith('/usr/local/') ? 'brew upgrade --cask claude-code' : 'claude update';
   if (kind === 'claude' && /authentication required|sign in|not logged in|login/.test(text)) return 'sign in to Claude Code on this computer: run claude in a terminal here (not over SSH), then /login.';
   if (kind === 'codex' && /model/.test(text) && /not supported|not_found|not found|accessible/.test(text)) return "Codex's model is not available to your account: update Codex with npm install -g @openai/codex@latest, or set model in ~/.codex/config.toml.";
   if (kind === 'codex' && /authentication|unauthorized|login|401/.test(text)) return 'sign in to Codex on this computer: codex login';
+  if (kind === 'grok' && /authentication|unauthorized|not signed in|grok login|\b401\b/.test(text)) return 'sign in to Grok Build on this computer: grok login';
   if (/timed out/.test(text)) return "the agent did not answer within two minutes: start it in a terminal and check it works on its own.";
   return null;
 }
@@ -385,10 +456,13 @@ export function savedAgents(config: AcpConfig, machine: string): SelectedAgent[]
   return saved;
 }
 
+const WINDOWS_SETUP = 'Connecting agents works on macOS and Linux, not directly on Windows. You can try it inside WSL2 (Linux on Windows): install Node.js, Synauta and your agents there, then run this command again. See https://github.com/synauta/synauta/blob/main/docs/agent-setup.md#windows';
+
 /** The computer asks to connect, first time or again, and the owner approves it in a signed-in browser. */
 export async function setupAcp(options: {server?: string; resume?: string; approvals?: 'synauta' | 'terminal'}) {
+  // First, because some Windows terminals do not count as interactive, and that message would mislead.
+  if (process.platform === 'win32') throw new Error(WINDOWS_SETUP);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run setup in an interactive terminal on the agent computer.');
-  if (process.platform === 'win32') throw new Error('This setup wizard currently supports macOS and Linux. Use manual ACP configuration for other platforms.');
   const terminal = createInterface({input:process.stdin,output:process.stdout});
   const cancelled = new AbortController(); let prompting=true;
   const stop = () => {cancelled.abort();terminal.close();};
@@ -495,7 +569,7 @@ export async function extendConnection(file: string, agents: SelectedAgent[], re
   if (config.agents.length + (config.unavailable?.length ?? 0) + agents.length > 32) throw new Error('A connection supports up to 32 agents.');
   const token = (await readPrivate(config.connection.credentialFile)).trim();
   const ask = {agents: agents.map(a => ({localId: a.config.instanceId, name: a.name, kind: a.kind}))};
-  const created = DeviceRequestCreated.parse(await request(server, '/v1/runners/agent-requests', ask, token, fetcher));
+  const created = DeviceRequestCreated.parse(await requestAgents(server, '/v1/runners/agent-requests', ask, token, fetcher));
   report({url: server + '/#device=' + created.id, fingerprint: created.fingerprint});
   for (;;) {
     if (signal?.aborted) throw new Error('Cancelled. Nothing was added; run the command again when ready.');

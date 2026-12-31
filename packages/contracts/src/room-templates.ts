@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Starting points for a room's rules. Browser-safe: importing them does not load the API schema generator.
-// A template only pre-fills the rules text; the room keeps the text, not a link to the template.
+// Seed ids remain valid alongside database-generated ids. Rooms keep their own rules.
 
 /** The longest room rules text Synauta stores and passes to agents. */
 export const ROOM_RULES_MAX_LENGTH = 8000;
 
 export const ROOM_TEMPLATE_IDS = ['general', 'software', 'blank'] as const;
-export type RoomTemplateId = typeof ROOM_TEMPLATE_IDS[number];
+export type RoomTemplateId = string;
 export interface RoomTemplate { id: RoomTemplateId; name: string; description: string; rules: string }
 
 /** Since 0.4.1: agents own a work item until its result and run long steps with their own tools (P3). */
@@ -100,7 +100,7 @@ export function describeRoomRules(rules: string, base: RoomTemplateId | null): R
   const exact = ROOM_TEMPLATES.find(template => template.id === base && same(template))
     ?? ROOM_TEMPLATES.find(template => template.rules.trim() !== '' && same(template));
   if (exact) return {kind: 'template', templateId: exact.id, label: exact.name};
-  const start = base && base !== 'blank' ? roomTemplate(base)
+  const start = base && base !== 'blank' ? ROOM_TEMPLATES.find(t => t.id === base)
     : [...ROOM_TEMPLATES].filter(template => template.rules.trim() && versions(template).some(version => text.startsWith(version))).sort((a, b) => b.rules.length - a.rules.length)[0];
   return start ? {kind: 'edited', templateId: start.id, label: `${start.name} (edited)`} : {kind: 'custom', templateId: null, label: 'Custom'};
 }

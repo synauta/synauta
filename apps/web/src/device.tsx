@@ -15,7 +15,7 @@ export function pendingDevice() {
   if (match?.[1]) { rememberDevice(match[1]); return match[1]; }
   try { const id = sessionStorage.getItem(storageKey); return id && /^[a-f0-9-]{36}$/.test(id) ? id : null; } catch { return null; }
 }
-const KIND = {codex: 'Codex', claude: 'Claude Code', hermes: 'Hermes', custom: 'Custom ACP'} as const;
+const KIND = {codex: 'Codex', claude: 'Claude Code', hermes: 'Hermes', grok: 'Grok Build', custom: 'Custom ACP'} as const;
 /** What approving does, shown before the owner approves. */
 export function consequence(request: DeviceRequest, reconnects: string | null) {
   if (request.connectionId) return `Adds these agents to ${request.deviceName}. Nothing else on that connection changes.`;

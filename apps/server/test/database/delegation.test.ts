@@ -86,13 +86,15 @@ it.each([{enabled: false}, {acceptReview: false}, {optionalChecks: false}, {inte
 });
 
 it('returns automatic acceptance to the owner once and preserves the audit trail', async () => {
-  const {make, review, detail, rules, id, events} = await start();
+  const {make, review, detail, rules, id, events, plan} = await start();
   await turn(await make(), ready);
   await turn(await review(), approve);
   expect((await detail()).item.state).toBe('accepted');
+  expect((await store.work.plans.get(plan.id)).state).toBe('completed');
   expect(await rules()).toEqual(['acceptReview']);
   const event = (await events())[0]!;
   expect((await store.work.undoDelegation(id, event.id)).state).toBe('ready_for_you');
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
   await expect(store.work.undoDelegation(id, event.id)).rejects.toMatchObject({code: 'delegation_already_advanced'});
   expect((await detail()).events.some(e => e.type === 'delegation_undone')).toBe(true);
 });

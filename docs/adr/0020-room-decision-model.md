@@ -1,6 +1,8 @@
 # ADR-0020: Who decides in a room
 
-Status: Proposed, 2026-12-19. Needs the owner's approval.
+Status: Proposed, 2026-12-19. Needs the owner's approval. What it says about the lead is
+superseded by [ADR-0024](0024-reviewed-plans-lead-authorization.md), planned for v0.4.6;
+until then it describes the released behaviour.
 
 ## Context
 

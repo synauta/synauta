@@ -3,7 +3,7 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { streamSSE } from 'hono/streaming';
-import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, ParticipantView, RequestHeaders, RoomPatch, RoomView, RunView } from '@synauta/contracts';
+import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, ParticipantView, PausedChainView, RequestHeaders, RoomPatch, RoomView, RunView } from '@synauta/contracts';
 import type { BrowserAuth } from './browser-auth.js';
 import type { RoomStore } from './store.js';
 import type { RunStreams, Draft } from './live.js';
@@ -20,6 +20,8 @@ const error = {description: 'Request rejected', content: {'application/json': {s
 const errors = {400: error, 401: error, 403: error, 404: error, 409: error, 429: error};
 const security = [{ownerBearer: []}, {browserSession: []}];
 const ChainParam = z.object({id: EntityId, chain: EntityId});
+/** The pause that the owner answers. A pause that is over is refused with 409. */
+const ChainPause = z.object({pause: EntityId.optional()});
 const OK = z.strictObject({ok: z.literal(true)});
 const json = (schema: z.ZodType) => ({description: 'Success', content: {'application/json': {schema}}});
 
@@ -29,10 +31,10 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
   if (!store) return;
   app.openapi(createRoute({method:'get',path:'/v1/me',security,responses:{...errors,200:json(z.strictObject({name:z.string(),
     /** Set when an assistant asks: which one it is and what it may do (v0.4.4). */
-    assistant:z.strictObject({id:EntityId,name:z.string(),startPlans:z.boolean(),acceptWork:z.boolean()}).optional()}))}}),async c=>{
+    assistant:z.strictObject({id:EntityId,name:z.string(),startPlans:z.boolean(),acceptWork:z.boolean(),createRooms:z.boolean()}).optional()}))}}),async c=>{
     const row=(await store.pool.query<{display_name:string}>('SELECT display_name FROM owners WHERE id=$1',[store.ownerId])).rows[0];
     const by=assistant();
-    return c.json({name:row?.display_name??'Workspace owner',...by?{assistant:{id:by.id,name:by.name,startPlans:by.startPlans,acceptWork:by.acceptWork}}:{}},200);
+    return c.json({name:row?.display_name??'Workspace owner',...by?{assistant:{id:by.id,name:by.name,startPlans:by.startPlans,acceptWork:by.acceptWork,createRooms:Boolean(by.createRooms)}}:{}},200);
   });
   app.openapi(createRoute({method:'get',path:'/v1/rooms/{id}/work-status',security,request:{params:IdParam},responses:{...errors,200:json(z.array(WorkStatusView))}}),async c=>c.json(await workStatus(store,c.req.valid('param').id),200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
@@ -40,11 +42,12 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     const p = c.req.valid('param'); return c.json(await store.updateParticipant(p.id, p.participant, c.req.valid('json')), 200);
   });
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/chains', security, request: {params: IdParam}, responses: {...errors, 200: json(z.array(ChainView))}}), async c => c.json(await store.listChains(c.req.valid('param').id), 200));
-  app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/chains/{chain}/stop', security, request: {params: ChainParam}, responses: {...errors, 200: json(OK)}}), async c => {
-    const p = c.req.valid('param'); await store.stopChain(p.id, p.chain); return c.json({ok: true as const}, 200);
+  app.openapi(createRoute({method: 'get', path: '/v1/chains/paused', security, responses: {...errors, 200: json(z.array(PausedChainView))}}), async c => c.json(await store.pausedChains(), 200));
+  app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/chains/{chain}/stop', security, request: {params: ChainParam, query: ChainPause}, responses: {...errors, 200: json(OK)}}), async c => {
+    const p = c.req.valid('param'); await store.stopChain(p.id, p.chain, c.req.valid('query').pause); return c.json({ok: true as const}, 200);
   });
-  app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/chains/{chain}/continue', security, request: {params: ChainParam, headers: RequestHeaders}, responses: {...errors, 200: json(OK)}}), async c => {
-    const p = c.req.valid('param'); await store.continueChain(p.id, p.chain, c.req.valid('header')['idempotency-key']); return c.json({ok: true as const}, 200);
+  app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/chains/{chain}/continue', security, request: {params: ChainParam, query: ChainPause, headers: RequestHeaders}, responses: {...errors, 200: json(OK)}}), async c => {
+    const p = c.req.valid('param'); await store.continueChain(p.id, p.chain, c.req.valid('header')['idempotency-key'], c.req.valid('query').pause); return c.json({ok: true as const}, 200);
   });
   app.openapi(createRoute({method: 'post', path: '/v1/runs/{id}/stop', security, request: {params: IdParam}, responses: {...errors, 200: json(RunView)}}), async c => c.json(await store.stopRun(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/export', security, request: {params: IdParam}, responses: {...errors, 200: {description: 'Deterministic Markdown export', content: {'text/markdown': {schema: z.string()}}}}}), async c => {

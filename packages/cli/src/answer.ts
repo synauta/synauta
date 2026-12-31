@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: the answers of inbox, plan, watch and work: short JSON with the next commands and a link, and errors that
 // say what to do, each kind with its own exit code. Documented in docs/command-line.md.
-import { commandName } from '@synauta/runner';
+
 
 export const EXIT = {ok: 0, failed: 1, usage: 2, timeLimit: 3, signIn: 4, notAllowed: 5, notFound: 6, conflict: 7, unreachable: 8} as const;
 export type ExitCode = typeof EXIT[keyof typeof EXIT];
 export class CliError extends Error {
-  constructor(message: string, readonly exit: ExitCode = EXIT.failed, readonly code = 'failed', readonly details: {permission?: string; link?: string; next?: string[]} = {}) { super(message); }
+  constructor(message: string, readonly exit: ExitCode = EXIT.failed, readonly code = 'failed', readonly details: {permission?: string; link?: string; next?: string[]; choices?: {id: string; name: string}[]} = {}) { super(message); }
 }
 export const usage = (message: string) => new CliError(message, EXIT.usage, 'usage');
 
 /** No answer is longer than this many characters, its last line break included. `--full` on a show command gives everything. */
 export const ANSWER_MAX = 24000;
 const CAPS = [2000, 800, 400, 200, 100, 60];
-/** Never shortened: a cut command, link or id would be wrong rather than short. */
-const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit']);
+/** Never shortened: a cut command, link or id would be wrong rather than short, and what an answer sends is read before it is chosen. */
+const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit', 'sends', 'blockingChecks']);
 const EXTRAS = new Set(['leadsTo', 'briefing', 'choices', 'recommendation', 'byDefault', 'blockedBy', 'origin']);
 export const short = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max).trimEnd()}…${max > 60 ? ` [${text.length - max} more characters]` : ''}`;
 function capped(value: unknown, max: number): unknown {
@@ -45,20 +45,37 @@ export function fitting<T>(list: readonly T[], max: number): T[] {
   return list.filter((entry, i) => (used += JSON.stringify(entry).length) <= max || i === 0);
 }
 
+/** How much of the texts that answers send goes on one page: they are never shortened. */
+const SENDS_MAX = 8000;
+/** Pages of at most so many waits each, fewer when their answers are long. A wait is never split. */
+export function waitPages<T extends {exits: readonly {sends?: string}[]}>(waits: readonly T[], size: number): T[][] {
+  const pages: T[][] = []; let used = 0;
+  for (const wait of waits) {
+    const sends = wait.exits.reduce((sum, e) => sum + (e.sends ? JSON.stringify(e.sends).length : 0), 0), page = pages.at(-1);
+    if (page && page.length < size && used + sends <= SENDS_MAX) { page.push(wait); used += sends; } else { pages.push([wait]); used = sends; }
+  }
+  return pages;
+}
+
 /** One shell word. Placeholders such as TEXT stay as they are. */
 const word = (value: string) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 /** Builds commands to run next. They keep --assistant, so a follow-up never uses the owner's access instead. */
-export const commands = (assistant: boolean) => (...parts: (string | number)[]) => [commandName(), ...parts.map(p => word(String(p))), ...assistant ? ['--assistant'] : []].join(' ');
+export const commands = (assistant: boolean, name = 'synauta') => (...parts: (string | number)[]) => [name, ...parts.map(p => word(String(p))), ...assistant ? ['--assistant'] : []].join(' ');
 export type Command = ReturnType<typeof commands>;
 
 /** Pages of the web app. */
 export const pages = (origin: string) => ({
   inbox: `${origin}/#inbox`,
+  rooms: `${origin}/#rooms`,
+  access: `${origin}/#access`,
   room: (room: string) => `${origin}/#room=${room}`,
+  settings: (room: string) => `${origin}/#room=${room}&settings`,
+  message: (room: string, seq: number) => `${origin}/#room=${room}&message=${seq}`,
   roomWork: (room: string) => `${origin}/#room=${room}&work`,
   plan: (room: string, id: string) => `${origin}/#room=${room}&plan=${id}`,
   item: (id: string, room?: string) => room ? `${origin}/#room=${room}&item=${id}` : `${origin}/#work=${id}`,
   action: (id: string) => `${origin}/#approval=${id}`,
+  step: (id: string) => `${origin}/#step=${id}`,
   decision: (id: string) => `${origin}/#decision=${id}`,
 });
 export type Pages = ReturnType<typeof pages>;
@@ -68,9 +85,12 @@ const ADVICE: Record<string, string> = {
   room_not_found: 'There is no such room, or this sign-in may not use it. List the rooms with: synauta room list',
   work_plan_not_found: 'There is no such plan, or this sign-in may not use its room.',
   work_item_not_found: 'There is no such work item, or this sign-in may not use its room.',
+  code_not_found: 'Nothing has this code, or this sign-in may not use its room.',
+  room_code_taken: 'Another of your rooms has or had this code. Choose another one.',
   work_plan_item_not_found: 'The plan has no such item any more. Look at its items again.',
   work_decision_not_allowed: 'This choice is not possible now. Look at the item again and use one of the commands it lists.',
   decision_closed_or_changed: 'This was decided or changed in the meantime. Nothing was done; look at it again before you decide.',
+  ready_answer_not_found: 'The question has no answer with this number. Nothing was sent; look at it again.',
   work_not_active: 'The work item has ended, so nothing was changed.',
   turn_not_running: 'No turn is running now. To leave text for the next turn, use: synauta work note --item ID --text TEXT',
   connector_upgrade_required: 'The agent\'s connector is too old for this. Its owner can run synauta upgrade on its computer.',
@@ -105,6 +125,18 @@ const ADVICE: Record<string, string> = {
   approval_expired: 'The request expired before it was decided.',
   step_approval_closed: 'The request ended before the answer arrived, so the agent did not use it.',
   governance_revision_changed: 'The room rules changed since this was asked. Reject it, or have the agent ask again.',
+  recording_disabled: 'Recording to a project is off in this room, so nothing was saved. The owner can turn it on in the room\'s settings.',
+  contitext_project_changed: 'The room has another project now, so nothing was saved. Look at the room again.',
+  contitext_not_linked: 'No Contitext account is linked. The owner can link one under Contitext in the account menu. A room works without a project.',
+  contitext_relink_required: 'Contitext no longer accepts the link. The owner can connect it again under Contitext in the account menu.',
+  contitext_unavailable: 'Contitext could not be reached. Try again, or leave out the project.',
+  message_not_found: 'The room has no such message.',
+  template_not_found: 'There is no such template. List them with: synauta template list',
+  template_archived: 'The template was archived. List the others with: synauta template list',
+  repository_binding_not_found: 'There is no such repository. List them with: synauta room options',
+  model_not_found: 'The agent is no longer available. List the others with: synauta room options',
+  integration_retired: 'This agent\'s connection is no longer supported, so it cannot join a room.',
+  participant_limit: 'The room has the most agents it can have (16), counting those turned off.',
   invalid_request: 'The server did not accept these values. Check the options with --help.',
   unauthorized: 'The server does not accept this sign-in. Run synauta login URL, or check the owner key.',
   internal_error: 'The server had a problem. Look at the current state, then try again.',

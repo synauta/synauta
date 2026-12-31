@@ -4,7 +4,12 @@
 // does not fit; it strips the integration for a server that does not know it.
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { readWorkflows } from '../src/adapter.js';
 import { RoomTools } from '../src/room-tools.js';
 import { workTurnPrompt } from '../src/work-prompt.js';
 
@@ -22,11 +27,11 @@ function work(turn: WorkTurnContextInput, features: string[]): RemoteWork {
     context: {roomTitle: 'Room', fromSeq: 1, uptoSeq: 1, messages: [], triggerMessageId: randomUUID(), participants: []}, features,
     task: {id: randomUUID(), rootId: randomUUID(), parentId: null, title: 'Finish', depth: 0, work: turn}} as unknown as RemoteWork;
 }
-async function withTools(turn: WorkTurnContextInput, features: string[], fn: (send: (result: object) => Promise<Response>, submitted: TurnResultInput[]) => Promise<void>) {
-  const tools = new RoomTools(); await tools.start();
+async function withTools(turn: WorkTurnContextInput, features: string[], fn: (send: (result: object, checkout?: string) => Promise<Response>, submitted: TurnResultInput[]) => Promise<void>, prepare: (tools: RoomTools) => void = () => {}) {
+  const tools = new RoomTools(); await tools.start(); prepare(tools);
   const submitted: TurnResultInput[] = [];
   const w = work(turn, features);
-  const send = (result: object) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'}, body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId, result})});
+  const send = (result: object, checkout?: string) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'}, body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId, result, ...checkout ? {checkout} : {}})});
   try { tools.begin(w, async () => {}, async () => false, async result => { submitted.push(result); return null; }); await fn(send, submitted); } finally { await tools.close(); }
 }
 const merged = (over: object = {}, checks = [{output: 1, name: 'CI / test', status: 'passing', observedAt: '2026-12-19T10:30:00Z', revision: C}]) => ({type: 'ready_for_review', summary: 'Merged.', outputs: [{kind: 'commit', repository: 'example/fair', branch: 'next', commit: C}],
@@ -117,5 +122,91 @@ it('sends a finish problem only to a server that negotiated finish-recovery', as
   await withTools(context(), FEATURES, async (send, submitted) => {
     expect((await send(stop)).status).toBe(200);
     expect(submitted[0]).not.toHaveProperty('finishProblem');
+  });
+});
+
+it('explains and passes a check that does not run after a merge only when the server knows it, with what its system says', async () => {
+  const features = [...FEATURES, 'finish-recovery', 'check-applicability'];
+  expect(workTurnPrompt(context(), features)).toContain('A missing result alone does not show this.');
+  expect(workTurnPrompt(context(), FEATURES)).not.toContain('not_applicable');
+  const reading = {output: 1, name: 'CI / test', status: 'not_applicable', observedAt: '2026-12-19T10:30:00Z', revision: C};
+  const error = async (r: Response) => ((await r.json()) as {error: string}).error;
+  const workflow = (on: string) => [{path: '.github/workflows/ci.yml', blob: 'd'.repeat(40), text: `name: CI\non: ${on}\njobs:\n  test:\n    runs-on: ubuntu-latest\n`}];
+  const asked: unknown[] = [];
+  const reads = (on: string) => (tools: RoomTools) => { tools.attach = {cwd: '/workspace', roots: ['/workspace'], denied: []}; tools.workflows = async (...args) => { asked.push(args.slice(0, 3)); return workflow(on); }; };
+  await withTools(context(), features, async (send, submitted) => {
+    // What the agent says about it is dropped; the connector's own reading is sent.
+    const claimed = {...reading, applicability: {workflow: '.github/workflows/other.yml', blob: 'e'.repeat(40), job: 'test', runsFor: ['pull_request_target']}};
+    expect((await send(merged({}, [claimed as never]), 'site')).status).toBe(200);
+    expect(asked).toEqual([['site', C, 'example/fair']]);
+    expect(submitted).toMatchObject([{externalChecks: [{system: 'GitHub Actions', status: 'not_applicable', applicability: {workflow: '.github/workflows/ci.yml', blob: 'd'.repeat(40), job: 'test', runsFor: ['pull_request']}}]}]);
+  }, reads('pull_request'));
+  await withTools(context(), features, async (send, submitted) => {
+    expect(await error(await send(merged({}, [reading as never])))).toContain('is not limited to pull requests (it runs for push, pull_request). If its result is only missing, report "unavailable"');
+    expect(await error(await send(merged({}, [{...reading, name: 'CI / other'} as never])))).toContain('no workflow at that commit has a job with this name');
+    expect(await error(await send(merged({}, [{...reading, system: 'Provider Two'} as never])))).toContain('did not read that from its workflow');
+    expect(submitted).toEqual([]);
+  }, reads('[push, pull_request]'));
+  // Without a clone the connector may read, nothing shows it.
+  await withTools(context(), features, async (send, submitted) => {
+    expect(await error(await send(merged({}, [reading as never])))).toContain('"not_applicable" cannot be shown here');
+    expect(submitted).toEqual([]);
+  });
+  await withTools(context(), FEATURES, async (send, submitted) => {
+    expect(await error(await send(merged({}, [reading as never])))).toContain('is not known to this server');
+    expect(submitted).toEqual([]);
+  }, reads('pull_request'));
+});
+
+it('begins a retry with the fact that the work is already merged', () => {
+  const turn = context();
+  turn.finish = {...turn.finish!, attempts: [], integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]};
+  const prompt = workTurnPrompt(turn, [...FEATURES, 'finish-recovery']);
+  expect(prompt).toContain(`The accepted work is already merged into next: ${A} is there as ${C}. Fetch next first and confirm that it still holds that commit. Skip the merge step of the finish instruction and merge nothing again`);
+  expect(prompt).not.toContain('Integrate the accepted branch');
+});
+
+it('does not tell a retry that the work is merged once the target lost it', () => {
+  const turn = context();
+  turn.finish = {...turn.finish!, attempts: [], lost: true, integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]};
+  const prompt = workTurnPrompt(turn, [...FEATURES, 'finish-recovery', 'check-applicability']);
+  expect(prompt).not.toContain('already merged');
+  expect(prompt).toContain('a later one reported that next no longer holds it. Fetch next and look first. Merge nothing');
+  expect(prompt).toContain('Do not merge it again');
+});
+
+it('reads workflows from the objects of the integrated commit in a clone of the target only', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'synauta-workflows-'))), clone = join(root, 'clone'), scope = {cwd: root, roots: [root], denied: [join(root, 'private')]};
+  try {
+    const git = (...args: string[]) => execFileSync('git', ['-C', clone, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], {encoding: 'utf8'}).trim();
+    mkdirSync(join(clone, '.github/workflows'), {recursive: true}); mkdirSync(join(root, 'private'));
+    git('init', '-q'); git('remote', 'add', 'origin', 'https://example.com/Example/Fair.git');
+    const file = join(clone, '.github/workflows/ci.yml'), text = 'on: pull_request\njobs: {test: {}}\n';
+    writeFileSync(file, text); writeFileSync(join(clone, '.github/workflows/notes.md'), 'Not a workflow.'); git('add', '.'); git('commit', '-qm', 'One');
+    const revision = git('rev-parse', 'HEAD');
+    // Neither the working files nor a replacement object change what the commit holds.
+    writeFileSync(file, 'on: push\njobs: {test: {}}\n'); git('add', '.'); git('commit', '-qm', 'Two'); git('replace', revision, 'HEAD');
+    expect(await readWorkflows('clone', revision, 'example/fair', scope)).toEqual([{path: '.github/workflows/ci.yml', blob: expect.stringMatching(/^[0-9a-f]{40}$/), text}]);
+    await expect(readWorkflows('clone', revision, 'example/other', scope)).rejects.toThrow('no remote for example/other');
+    await expect(readWorkflows('clone', C, 'example/fair', scope)).rejects.toThrow('does not hold the reported commit');
+    await expect(readWorkflows('private', revision, 'example/fair', scope)).rejects.toThrow('never shared');
+    await expect(readWorkflows(tmpdir(), revision, 'example/fair', scope)).rejects.toThrow('outside the folders');
+  } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it('reads a manual-only job from the PR commit and discards claimed evidence', async () => {
+  const pr = {kind:'pull_request',url:'https://github.com/example/fair/pull/7'};
+  const reading = {output:1,name:'release',status:'not_applicable',revision:A,observedAt:'2026-12-19T10:30:00Z',
+    applicability:{workflow:'.github/workflows/fake.yml',blob:C,job:'release',runsFor:['pull_request']}};
+  const work = {...context(false),stage:'make' as const};
+  await withTools(work,[...FEATURES,'check-applicability'],async (send,submitted) => {
+    expect((await send({type:'ready_for_review',summary:'Ready.',outputs:[pr],externalChecks:[reading]},'site')).status).toBe(200);
+    expect(submitted).toMatchObject([{externalChecks:[{applicability:{workflow:'.github/workflows/manual.yml',excludedEvent:'pull_request'}}]}]);
+  },tools => {
+    tools.attach = {cwd:'/workspace',roots:['/workspace'],denied:[]};
+    tools.workflows = async (path,revision,repo) => {
+      expect([path,revision,repo]).toEqual(['site',A,'example/fair']);
+      return [{path:'.github/workflows/manual.yml',blob:C,text:'on: workflow_dispatch\njobs: {release: {}}'}];
+    };
   });
 });

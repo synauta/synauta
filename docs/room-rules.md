@@ -8,8 +8,24 @@ does not enforce them.
 
 ## Templates
 
-When you create a room, choose what its rules start from. The template only
-fills in the text; edit it as you like before or after creating the room.
+Open your account menu and choose **Templates**. **Site** is available to
+everyone on this installation. Only the operator can add, edit, import or
+archive there. **Mine** is private to you. Choose **Copy to Mine** to make
+an independent copy, then **Edit** to change it.
+
+Use **Add template** to give your rules a name and an optional description.
+Saving an edit creates a version. Expand **Earlier versions** to read older
+text. **Archive** removes a template from new room choices. **Show archived**
+lets you read, export or copy it. Archiving cannot be undone.
+
+**Export** downloads the current version as JSON. On another installation,
+choose the destination under **Templates**, then use **Import JSON** and
+confirm. This adds a new template. Review the file before sharing it on
+Site and read its rules before using it with agents.
+
+When creating a room, **Start from** lists active Site and Mine templates.
+You can edit the text before saving. If General is archived, the form starts
+with **No template**. New installations start with these choices:
 
 - **General** (the default for new rooms): a room rules guide for any kind of
   work, with sections for:
@@ -43,21 +59,30 @@ fills in the text; edit it as you like before or after creating the room.
     follow-ups (since 0.4.3)
 - **Blank**: no rules. Agents follow the room conversation and work items only.
 
-A room keeps its own copy of the text. A template that changes in a later
-release does not change existing rooms; replace or edit their rules to adopt it.
+These are the installation's starting templates. The database migration adds
+them once, including on an existing installation. Upgrades preserve edits and
+archives. Each room keeps its own rules until its owner changes them.
 
 Fill in the placeholders, such as the room's purpose, and add your project's
 own rules, for example the exact checks to run.
 
 ## Change a room's rules
 
-Open **Room settings**. **Current rules** says what the room's rules are: a
-template as shipped (for example **Software development**), a template you have
-edited since (**Software development (edited)**), **Custom** for text you wrote
-yourself, or **No rules**. The **Room rules** box shows the text; edit it and
-select **Save changes**. To start over from a template, choose it under
-**Replace with** and select **Replace with template**. If you changed the text,
-Synauta asks before replacing it. Empty the box to remove the rules.
+Open **Room settings**. **Current rules** shows the template and version the
+room uses, including whether the text was edited, or **Custom** or **No rules**
+for rooms without a template. Edit **Rules** and choose **Save changes**.
+Emptying the box removes the text. **Save as template** copies the text in
+the box, including unsaved edits, to Mine without changing the room.
+
+To switch templates, choose **Replace with**, select **Replace with template**
+and save. Synauta asks before replacing edited text.
+
+When a newer version is available, compare the saved room rules (−) with the
+new text (+). If you have unsaved changes, save or undo them first. To keep
+local edits separately, use **Save as template** before updating. **Apply**
+and confirmation replace the room rules immediately, leaving other settings
+alone. Cancel to keep the old version. If the room or template changed while
+you were reviewing it, reopen settings and review the new comparison.
 
 Rules are plain text up to 8,000 characters, and Markdown reads well. They take
 effect from the next turn that starts; a turn already running keeps the rules it
@@ -80,7 +105,42 @@ language, whatever the rules or the briefing language say. Over the API, set
 ## Connectors
 
 Rules reach agents through connectors from Synauta 0.4.1 on. An older connector
-keeps working but does not receive the rules; upgrade it to apply them. Over the
-API, set `rules`, and optionally `rulesTemplate` (`general`, `software` or
-`blank`, the template the text started from), when creating a room (`POST /v1/rooms`) or changing one
-(`PATCH /v1/rooms/{id}`).
+keeps working but does not receive the rules; upgrade it to apply them. See the API below for changing the rules.
+
+## Template API
+
+Use a signed-in browser. The server checks the bootstrap owner's session for
+Site changes. With OIDC it also verifies the configured issuer and bootstrap
+subject against the workspace mapping. A display name or ordinary workspace
+role grants no Site access. Everyone can use Site templates. Only the creator
+can access a Mine template, even by id. Assistant tokens cannot call these
+routes.
+
+- `GET /v1/templates` returns `canManageSite` and active `templates`. Use
+  `?archived=true` for archives. Each entry has `id`, `scope`, `version`,
+  `name`, `description`, `rules`, `archived` and the version's `createdAt`.
+- `POST /v1/templates` takes `scope` (`mine` or `site`), `name` (1–120
+  characters), `description` (up to 500) and `rules` (up to 8,000). To save
+  a room's rules as a template, send its text here.
+- `GET /v1/templates/{id}` returns the latest version. Append `/versions`
+  to read all versions, newest first. PATCH the template with its current
+  `version`, `name`, `description` and `rules` to append a revision. POST
+  `version` to `/archive` to retire it, or `scope` and `name` to `/copy` to
+  make an independent copy.
+- GET `/v1/templates/{id}/export` downloads JSON containing only `format`
+  (`synauta.room-template.v1`), `name`, `description` and `rules`. POST the
+  file as `application/json` to `/v1/templates/import` to create a new Mine
+  template, or add `?scope=site` as operator. Extra fields and invalid data
+  return 400. Requests above 65,536 bytes return 413. Review imported
+  instructions before using them. Import never changes a room.
+- When creating a room, send `rulesTemplate` (the listed id) and
+  `rulesTemplateVersion` (the version you saw). Omit `rules` to copy that
+  text or send edited text. PATCH the room with `rules` to edit locally,
+  a different template and version to switch, or `rulesTemplate: null` to
+  unlink. Repeating the same id keeps the current version.
+- GET `/v1/rooms/{id}/template-update` returns null when no update is available.
+  Otherwise it gives `latest`, `fromVersion`, current room `rules` and a
+  `difference` with a one-based starting `line` and the `removed` and `added`
+  lines of one replacement. After confirmation, POST the latest `id` and
+  `version` plus the preview's `fromVersion` and `rules` to the same URL.
+  This replaces local edits. On 409, refresh and review again.

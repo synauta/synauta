@@ -46,6 +46,7 @@ export function connectionProblem(error: unknown, config: Pick<Config,'server'|'
   if (error instanceof Error && (error.name === 'TypeError' || error.name === 'TimeoutError' || error.name === 'AbortError')) return `Cannot reach ${config.server} (${error.message}). Retrying.`;
   return `Connection failed: ${error instanceof Error ? error.message : String(error)}. Retrying.`;
 }
+export type SubmitResult = (result: TurnResultInput, files?: readonly Required<AdapterResult['files'][number]>[]) => Promise<string|null>;
 export type AdapterResult = {
   text: string;
   nativeSession: { id: string } | null;
@@ -72,8 +73,8 @@ export type TurnChannel = {
   delivered(ids: string[]): Promise<void>;
 };
 /** One agent step the owner answers in Synauta, with the agent's own options. */
-export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
-export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
+export type StepQuestion = {requestedAt?:string;requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
+export type StepAnswer = {status:'selected'|'lapsed'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
   advise?(instanceId:string, context:string, signal:AbortSignal):Promise<string>;
   concurrency?(instanceId:string):number;
@@ -91,9 +92,10 @@ export interface Executor {
     download: (attachmentId: string) => Promise<Uint8Array>,
     report?: (report:WorkReportInput)=>Promise<void>,
     consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
+    /** `signal` aborts when the agent's program no longer waits: the request then closes as unanswered. */
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
     /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
-    submitResult?: (result:TurnResultInput)=>Promise<string|null>,
+    submitResult?: SubmitResult,
     /** Present only when the server negotiated `long-turns`. */
     turn?: TurnChannel,
     useGrant?: (grant: GrantUseInput) => Promise<boolean>,
@@ -114,6 +116,8 @@ export class RunnerClient {
   private readonly inFlight=new Set<string>();
   private recovery=Promise.resolve();
   private advice=false;
+  /** How often a running advice session asks whether it is still wanted. */
+  adviceCheckMs=5000;
   private concurrent=false;
   private reportsReadiness=false;
   private recoversClaims=false;
@@ -255,13 +259,17 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
-      const instances=advertised.has('browser-tools') ? registration.instances : registration.instances.map(instance=>{
+      const instances=registration.instances.map(instance=>{
         const capabilities={...instance.capabilities};
-        delete capabilities.browser;
+        if (!advertised.has('browser-tools')) delete capabilities.browser;
+        if (!advertised.has('program-checks')) {
+          delete capabilities.permissionWaitSeconds;
+          delete capabilities.parallelAdvice;
+        }
         return {...instance,capabilities};
       });
       try {
@@ -354,11 +362,18 @@ export class RunnerClient {
     if (!this.advice || !this.executor.advise) return false;
     const job = AdvisorJob.nullable().parse(await this.request('/v1/runners/advisor/claim',{},this.lifecycle.signal));
     if (!job) return false;
-    const signal = AbortSignal.any([this.lifecycle.signal,AbortSignal.timeout(270000)]);
+    const stopped = new AbortController();
+    const signal = AbortSignal.any([this.lifecycle.signal,AbortSignal.timeout(270000),stopped.signal]);
     this.inFlight.add(job.id);
     const pulse = setInterval(()=>{
       void this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[]},signal).catch(()=>{});
     },15000);
+    // A withdrawn, moved or decided question, or one that yields to work, stops its session. An older server
+    // without this route is never taken for a stop.
+    const check = setInterval(()=>{
+      void this.request('/v1/runners/advisor/status',{id:job.id},signal).then(
+        value=>{if((value as {active?:unknown}|null)?.active===false)stopped.abort('advice_stopped');},()=>{});
+    },this.adviceCheckMs);
     try {
       let result: {text:string} | {failure:FailureReportInput|'timeout'};
       try {
@@ -371,11 +386,13 @@ export class RunnerClient {
       }
       await this.retry('/v1/runners/advisor/reply',{id:job.id,...result},this.lifecycle.signal);
       return true;
-    } finally { clearInterval(pulse); this.inFlight.delete(job.id); }
+    } finally { clearInterval(pulse); clearInterval(check); this.inFlight.delete(job.id); }
   }
 
+  /** Advice is claimed by its own loops, never by a work worker, so a question never takes a place that work could use. */
+  async adviseOnce() { return this.advisorOnce(); }
+
   async once(waitSeconds = 0) {
-    if (await this.advisorOnce()) return true;
     const requestId=randomUUID(),path=join(this.config.stateDirectory,`run-${requestId}.json`);
     this.inFlight.add(path);
     try {
@@ -415,12 +432,15 @@ export class RunnerClient {
       if (timeout) clearTimeout(timeout);
       timeout = setTimeout(() => controller.abort(work.deadlineReason ?? 'run_timeout'), Math.max(1, deadline - Date.now()));
     };
-    const apply = (response: unknown) => {
-      const control = RunnerControl.parse(response);
+    // A heartbeat already in flight before a step paused or resumed must not
+    // overwrite the deadline returned by that newer step response.
+    const apply = async (response: Promise<unknown>) => {
+      const previous = deadline;
+      const control = RunnerControl.parse(await response);
       for (const lease of control.leases) if (lease.runId === work.lease.runId) leaseUntil = Date.parse(lease.expiresAt);
       if (longTurns) {
         // The owner extended the turn: the local timer follows the server's deadline.
-        for (const item of control.deadlines ?? []) if (item.runId === work.lease.runId && Date.parse(item.deadlineAt) !== deadline) { deadline = Date.parse(item.deadlineAt); if (timeout) arm(); }
+        if (deadline === previous) for (const item of control.deadlines ?? []) if (item.runId === work.lease.runId && Date.parse(item.deadlineAt) !== deadline) { deadline = Date.parse(item.deadlineAt); if (timeout) arm(); }
         for (const item of control.guidance ?? []) if (item.runId === work.lease.runId && !handed.has(item.id)) guidance.set(item.id, item.text);
       }
       if (interrupted) { interrupted = false; console.error('Connection to Synauta restored; the reply continues.'); }
@@ -443,12 +463,11 @@ export class RunnerClient {
     const heartbeat = setInterval(() => {
       if (heartbeatBusy) return;
       heartbeatBusy = true;
-      void whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
+      void apply(whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
         runnerId: this.runnerId,
         software:this.software,
         leases: [fences],
-      }))
-        .then(apply)
+      })))
         .catch(() => controller.abort('connection_lost'))
         .finally(() => {
           heartbeatBusy = false;
@@ -460,7 +479,7 @@ export class RunnerClient {
       const next=eventQueue.then(async()=>{
         if(eventsUnavailable)return;
         const body={...fences,sequence:++sequence,event:value};
-        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',body,controller.signal)));}
+        try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',body,controller.signal)));}
         catch(error){if(value.type!=='work_status')throw error;eventsUnavailable=true;}
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
@@ -470,7 +489,7 @@ export class RunnerClient {
     const optional=(value:z.infer<typeof RunEvent>)=>{
       const next=eventQueue.then(async()=>{
         if(eventsUnavailable||activityUnavailable||controller.signal.aborted)return;
-        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:value},controller.signal)));sequence++;}
+        try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:value},controller.signal)));sequence++;}
         catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){activityUnavailable=true;return;}throw error;}
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next.catch(()=>{});
@@ -513,6 +532,36 @@ export class RunnerClient {
     try {
       if (controller.signal.aborted) throw new Error('Cancelled');
       entered=true;
+      // Stage queued artifacts before the result event. Completion attaches the same bytes
+      // to the message, including files queued after submission.
+      const staged = new Map<string,string>();
+      const uploadFiles = async (files: readonly AdapterResult['files'][number][]) => {
+        if(files.length>8||files.reduce((n,f)=>n+f.bytes.length,0)>20*1024*1024)throw new Error('Artifact limit exceeded');
+        const ids: string[] = [];
+        for (const file of files) {
+          const key = file.uploadKey ?? randomUUID();
+          const prior = staged.get(key);
+          if (prior) { ids.push(prior); continue; }
+          const hash=createHash('sha256').update(file.bytes).digest('hex');
+          const uploaded = AttachmentView.parse(await this.retry(
+            '/v1/runs/' + work.lease.runId + '/files',
+            file.bytes,
+            controller.signal,
+            {
+              'content-type': 'application/octet-stream',
+              'x-synauta-fence': String(work.lease.fencingToken),
+              'x-synauta-file-key': key,
+              'x-synauta-filename': encodeURIComponent(file.filename),
+              'x-synauta-file-size': String(file.bytes.length),
+              'x-synauta-file-sha256':hash,
+            },
+          ));
+          if(uploaded.sha256!==hash||uploaded.size!==file.bytes.length||uploaded.roomId!==work.roomId||uploaded.direction!=='out'||uploaded.filename!==file.filename)throw new Error('Artifact upload differs');
+          staged.set(key,uploaded.id);
+          ids.push(uploaded.id);
+        }
+        return ids;
+      };
       const result = await this.executor.execute(
         work,
         controller.signal,
@@ -528,26 +577,57 @@ export class RunnerClient {
           try {const response=await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',{approvalId,payloadHash,fencingToken:work.lease.fencingToken},controller.signal);return (response as {ok?:unknown})?.ok===true&&!controller.signal.aborted;}catch{return false;}
         },
         async (question,signal)=>{
-          const cancelled:StepAnswer={status:'cancelled',optionId:null};
+          const cancelled:StepAnswer={status:'cancelled',optionId:null},lapsed:StepAnswer={status:'lapsed',optionId:null};
           if(!work.features?.includes('step-approvals')||controller.signal.aborted)return cancelled;
           const both=AbortSignal.any([signal,controller.signal]),fencingToken=work.lease.fencingToken;
+          const path='/v1/runs/'+work.lease.runId+'/step-approvals';
+          const {requestedAt, ...request}=question;
+          const clock=work.features.includes('step-clock');
+          const readState=(value:unknown)=>{
+            const state=StepApprovalState.parse(value);
+            // Re-arm immediately, even if the original turn ends before the next heartbeat.
+            if(clock && state.deadlineAt){deadline=Date.parse(state.deadlineAt);arm();}
+            return state;
+          };
+          let id:string|undefined;
+          // Nobody can use an answer any more: close the request before the owner gives one. A server without this
+          // refuses it and closes the request with the turn.
+          const lapse=async()=>{
+            if(!id||controller.signal.aborted)return;
+            await this.retry(path+'/'+id,{fencingToken,lapsed:true},controller.signal).then(readState).catch(()=>{});
+          };
           // Any failure reads as "not approved": the step never runs on an uncertain answer.
           try {
             const secret=readSecret(this.config.credentialFile),hide=(text:string)=>text.replaceAll(secret,'[redacted]');
-            let state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals',{fencingToken,...question,title:hide(question.title),detail:hide(question.detail)},both));
+            // Not aborted with the agent's request: the server may have stored it, and then it has to be closed.
+            let state=readState(await this.retry(path,{fencingToken,...request,...(clock ? {requestedAt} : {}),title:hide(question.title),detail:hide(question.detail)},controller.signal));
+            id=state.id;
             while(state.status==='pending'){
-              await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,2000);both.addEventListener('abort',()=>{clearTimeout(timer);reject(new Error('aborted'));},{once:true});});
-              state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals/'+state.id,{fencingToken},both));
+              both.throwIfAborted();
+              const delay=state.expiresAt ? Math.max(1,Math.min(2000,Date.parse(state.expiresAt)-Date.now())) : 2000;
+              await new Promise<void>((resolve,reject)=>{
+                const abort=()=>{clearTimeout(timer);reject(new Error('aborted'));};
+                const timer=setTimeout(()=>{both.removeEventListener('abort',abort);resolve();},delay);
+                both.addEventListener('abort',abort,{once:true});
+              });
+              state=readState(await this.retry(path+'/'+state.id,{fencingToken},both));
             }
-            return both.aborted?cancelled:{status:state.status,optionId:state.optionId};
-          } catch {return cancelled;}
+            if(controller.signal.aborted)return cancelled;
+            if(signal.aborted || (state.status==='selected' && state.expiresAt && Date.now()>=Date.parse(state.expiresAt)
+              && question.options.some(o=>o.optionId===state.optionId && o.kind.startsWith('allow')))){await lapse();return lapsed;}
+            return {status:state.status,optionId:state.optionId};
+          } catch {
+            if(controller.signal.aborted)return cancelled;
+            await lapse();return lapsed;
+          }
         },
-        async result=>{
+        async (result, files=[])=>{
           if(!work.features?.includes('dispatch')||!work.task?.work||controller.signal.aborted)return 'work_turn_unavailable';
+          if ('outputs' in result && result.outputs.some(o=>o.kind==='attachment')) await uploadFiles(files);
           let outcome:string|null=null;
           // A rejected result consumes no event sequence, so the agent can correct it within the turn.
           const next=eventQueue.then(async()=>{
-            try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
+            try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
             catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
           });
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
@@ -569,27 +649,7 @@ export class RunnerClient {
       if (trailing) { clearTimeout(trailing); trailing = undefined; }
       await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
-      const attachmentIds: string[] = [];
-      if(result.files.length>8||result.files.reduce((n,f)=>n+f.bytes.length,0)>20*1024*1024)throw new Error('Artifact limit exceeded');
-      for (const file of result.files) {
-        const key = file.uploadKey ?? randomUUID();
-        const hash=createHash('sha256').update(file.bytes).digest('hex');
-        const uploaded = AttachmentView.parse(await this.retry(
-          '/v1/runs/' + work.lease.runId + '/files',
-          file.bytes,
-          controller.signal,
-          {
-            'content-type': 'application/octet-stream',
-            'x-synauta-fence': String(work.lease.fencingToken),
-            'x-synauta-file-key': key,
-            'x-synauta-filename': encodeURIComponent(file.filename),
-            'x-synauta-file-size': String(file.bytes.length),
-            'x-synauta-file-sha256':hash,
-          },
-        ));
-        if(uploaded.sha256!==hash||uploaded.size!==file.bytes.length||uploaded.roomId!==work.roomId||uploaded.direction!=='out'||uploaded.filename!==file.filename)throw new Error('Artifact upload differs');
-        attachmentIds.push(uploaded.id);
-      }
+      const attachmentIds = await uploadFiles(result.files);
       completion = CompletePost.parse({
         ...fences,
         status: 'succeeded',
@@ -689,7 +749,18 @@ export class RunnerClient {
         }
       }
     };
-    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);
+    // One loop per agent, up to the connector's limit. The server admits at most one question per agent at a time,
+    // beside work only where setup confirmed it, and otherwise only while the agent has no work.
+    const adviser=async()=>{
+      while(!this.stopping&&this.advice&&this.executor.advise){
+        let busy=false;
+        try{busy=await this.advisorOnce();}
+        catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}}
+        if(!busy&&!this.stopping)await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,3000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
+      }
+    };
+    const advisers=Math.max(1,Math.min(this.config.instances.length,this.config.maximum??6));
+    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),...Array.from({length:advisers},()=>adviser()),maintain()]);
     const failed=outcomes.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
 }

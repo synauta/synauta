@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
-import { readFile, writeFile } from 'node:fs/promises';
-import { EntityId, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
-import { CliError, commands, EXIT, fitting, pages, short, usage, type ExitCode } from './answer.js';
+
+import { answerByNumber, CODE_RULE, readyQuestion, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
+import { CliError, commands, EXIT, fitting, pages, short, usage, waitPages, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
 import { blockingNames, itemKey, nextFor, planKey, step, type Look, type Wait } from './waits.js';
@@ -24,24 +24,41 @@ const FILE_PAGES = 10, MESSAGES_PER_PAGE = 200;
 /** Characters for an item's outputs: their addresses are never cut, so those that do not fit are left out whole. */
 const OUTPUTS_MAX = 8000;
 
+/** Only the local CLI may interpret an argument as a path or wait between reads. */
+export interface LocalFiles {
+  read(path: string): Promise<string>;
+  save(path: string, data: Buffer): Promise<unknown>;
+  command: string;
+}
+
 export class Loop {
-  private readonly run; private readonly page;
+  protected readonly run; protected readonly page;
   /** The page of what the command is about, for errors. */
   link: string;
   /** `assistantFlag`: --assistant was given, so the commands to run next need it too. */
-  constructor(private readonly request: Request, origin: string, private readonly values: Values, private readonly assistant: boolean, assistantFlag: boolean, private readonly interval?: number) {
-    this.run = commands(assistantFlag); this.page = pages(origin); this.link = this.page.inbox;
+  constructor(protected readonly request: Request, origin: string, protected readonly values: Values, protected readonly assistant: boolean, assistantFlag: boolean, private readonly local?: LocalFiles) {
+    this.run = commands(assistantFlag, local?.command); this.page = pages(origin); this.link = this.page.inbox;
   }
-  private readonly get: Get = <T>(path: string, timeout?: number) => this.request(path, undefined, timeout ? {timeout} : {}) as Promise<T>;
-  private text(key: string) { const v = this.values[key]; if (typeof v !== 'string' || !v.trim()) throw usage(`Missing --${key}`); return v; }
-  private has(key: string) { return this.values[key] !== undefined; }
-  private allowed(command: string, ...keys: string[]) { const extra = Object.keys(this.values).find(k => !keys.includes(k)); if (extra) throw usage(`${command} does not take --${extra}. See --help.`); }
+  protected readonly get: Get = <T>(path: string, timeout?: number) => this.request(path, undefined, timeout ? {timeout} : {}) as Promise<T>;
+  protected text(key: string) { const v = this.values[key]; if (typeof v !== 'string' || !v.trim()) throw usage(`Missing --${key}`); return v; }
+  protected has(key: string) { return this.values[key] !== undefined; }
+  protected allowed(command: string, ...keys: string[]) { const extra = Object.keys(this.values).find(k => !keys.includes(k)); if (extra) throw usage(`${command} does not take --${extra}. See --help.`); }
   private id(key: string) { const v = this.text(key); if (!EntityId.safeParse(v).success) throw usage(`--${key} must be an id`); return v; }
+  /** An id, or a code such as WEB-23 or WEB-P2. */
+  private async named(key: 'plan' | 'item') {
+    const value = this.text(key);
+    if (EntityId.safeParse(value).success) return value;
+    if (!parseCode(value)?.ref) throw usage(`--${key} must be an id or a code such as ${key === 'plan' ? 'WEB-P2' : 'WEB-23'}`);
+    const found = await this.get<CodeTarget>(`/v1/codes/${encodeURIComponent(value.trim())}`), id = found.kind !== key ? null : key === 'plan' ? found.planId : found.itemId;
+    if (!id) throw found.kind === key ? new CliError(`${found.code} has not started yet. Look at it in its plan.`, EXIT.conflict, 'item_not_started', {next: [this.run('plan', 'item', '--plan', found.planId!, '--item', found.code)]})
+      : usage(`${found.code} is a ${found.kind === 'item' ? 'work item' : found.kind}, not ${key === 'plan' ? 'a plan' : 'a work item'}`);
+    return id;
+  }
   private async file(key: string) {
     const path = this.text(key);
     let text: string;
     // The message names the option, never the path.
-    try { text = (await readFile(path, 'utf8')).trim(); } catch { throw usage(`The file of --${key} could not be read`); }
+    try { text = (this.local ? await this.local.read(path) : path).trim(); } catch { throw usage(`The file of --${key} could not be read`); }
     if (!text) throw usage(`The file of --${key} is empty`);
     return text;
   }
@@ -49,15 +66,15 @@ export class Loop {
   private number(key: string, min: number, max: number, whole = true) { const n = Number(this.text(key)); if (!Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) throw usage(`--${key} must be a ${whole ? 'whole ' : ''}number from ${min} to ${max}`); return n; }
 
   private async look(rooms = false, get = this.get): Promise<Look> {
-    const [me, list] = await Promise.all([this.assistant ? get<{assistant?: {startPlans: boolean; acceptWork: boolean}}>('/v1/me') : null, rooms ? get<{id: string; title: string}[]>('/v1/rooms') : null]);
-    return {run: this.run, page: this.page, access: me ? me.assistant ?? {startPlans: false, acceptWork: false} : null, ...list ? {rooms: new Map(list.map(r => [r.id, r.title]))} : {}};
+    const [me, list] = await Promise.all([this.assistant ? get<{assistant?: {startPlans: boolean; acceptWork: boolean}}>('/v1/me') : null, rooms ? get<{id: string; title: string; code?: string}[]>('/v1/rooms') : null]);
+    return {run: this.run, page: this.page, access: me ? me.assistant ?? {startPlans: false, acceptWork: false} : null, ...list ? {rooms: new Map(list.map(r => [r.id, [r.code, r.title].filter(Boolean).join(' ')]))} : {}};
   }
-  /** ROOM is an id or an exact title. */
-  private async room() {
+  /** ROOM is an id, a code or an exact title. */
+  protected async room() {
     const value = this.text('room');
     let id = value;
     if (!EntityId.safeParse(value).success) {
-      const matches = (await this.get<{id: string; title: string; status: string}[]>('/v1/rooms')).filter(r => r.title === value && r.status !== 'archived');
+      const matches = (await this.get<{id: string; title: string; status: string; code?: string}[]>('/v1/rooms')).filter(r => (r.title === value || r.code === value.toUpperCase()) && r.status !== 'archived');
       if (matches.length !== 1) throw new CliError(matches.length ? 'Several rooms have that title; use its id. List them with: synauta room list' : 'This sign-in can use no room with that title. List the rooms with: synauta room list', matches.length ? EXIT.usage : EXIT.notFound, matches.length ? 'usage' : 'room_not_found');
       id = matches[0]!.id;
     }
@@ -68,8 +85,8 @@ export class Loop {
   private seat(seats: Seat[], handle: string) {
     try { return seatId(seats, handle); } catch (e) { throw usage(`${(e as Error).message}. It has: ${seats.filter(s => s.enabled).map(s => '@' + s.handle).join(', ') || 'none'}`); }
   }
-  private async plan(id = this.id('plan')) { this.link = this.page.inbox; const plan = await this.get<WorkPlan>(`/v1/plans/${id}`); this.link = this.page.plan(plan.roomId, plan.id); return plan; }
-  private async item(id = this.id('item')) { this.link = this.page.item(id); return (await this.get<{item: WorkItem} & Record<string, unknown>>(`/v1/work/${id}`)); }
+  private async plan(known?: string) { const id = known ?? await this.named('plan'); this.link = this.page.inbox; const plan = await this.get<WorkPlan>(`/v1/plans/${id}`); this.link = this.page.plan(plan.roomId, plan.id); return plan; }
+  private async item(known?: string) { const id = known ?? await this.named('item'); this.link = this.page.item(id); return (await this.get<{item: WorkItem} & Record<string, unknown>>(`/v1/work/${id}`)); }
   /** With --wait, the choice counts only for the wait the caller saw. */
   private same(now: string) { if (this.has('wait') && this.values.wait !== now) throw new CliError('This changed since you looked. Nothing was done; look at it again before you decide.', EXIT.conflict, 'decision_closed_or_changed'); }
 
@@ -77,17 +94,17 @@ export class Loop {
     return [...nextFor(waits[0]), ...more, ...watching.length ? [this.run('watch', ...watching, ...waits.length ? ['--seen', waits.map(w => w.id).join(',')] : [])] : []];
   }
   private async planAnswer(plan: WorkPlan) {
-    const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan);
+    const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan), waiting = waitPages(reading.waits, WITH_ITEMS)[0] ?? [];
     const unstarted = plan.items.find(i => !i.workItemId);
-    return {...planSummary(plan, seats), asks: plan.autonomy === 'milestones' ? 'milestones: a reviewer\'s approval accepts an item' : 'every-step: you accept every item',
-      waiting: reading.waits.slice(0, WITH_ITEMS), ...reading.waits.length > WITH_ITEMS ? {moreWaiting: reading.waits.length - WITH_ITEMS} : {}, link: this.link,
-      next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > WITH_ITEMS ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
+    return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats), asks: plan.autonomy === 'milestones' ? 'milestones: a reviewer\'s approval accepts an item' : 'every-step: you accept every item',
+      waiting, ...reading.waits.length > waiting.length ? {moreWaiting: reading.waits.length - waiting.length} : {}, link: this.link,
+      next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > waiting.length ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
   }
   private async itemAnswer(item: WorkItem) {
     this.link = this.page.item(item.id, item.roomId);
     const reading = await readItem(this.get, await this.look(), item), time = withTimeLeft({item}).timeLeft;
     const outputs = fitting(item.outputs, OUTPUTS_MAX), moreOutputs = item.outputs.length - outputs.length;
-    return {id: item.id, title: item.title, state: item.state, outcome: item.outcome, ...step(item) ? {step: step(item)} : {}, ...item.planId ? {plan: {id: item.planId, ...item.planTitle ? {title: item.planTitle} : {}}} : {},
+    return {...item.code ? {code: item.code, naming: CODE_RULE} : {}, id: item.id, title: item.title, state: item.state, outcome: item.outcome, ...step(item) ? {step: step(item)} : {}, ...item.planId ? {plan: {id: item.planId, ...item.planTitle ? {title: item.planTitle} : {}}} : {},
       ...time ? {timeLeft: time} : {}, ...item.waitReason ? {waitReason: item.waitReason} : {},
       criteria: item.criteria, outputs, ...moreOutputs ? {moreOutputs} : {}, ...item.blockingChecks.length ? {blockingChecks: blockingNames(item, 20)} : {},
       ...item.lastResult ? {lastResult: short(item.lastResult, 1500)} : {}, waiting: reading.waits, link: this.link,
@@ -106,9 +123,10 @@ export class Loop {
   private async files(action: string) {
     if (action === 'get') {
       this.allowed('file get', 'id', 'out');
+      if (!this.local) throw usage('Local files are unavailable');
       const id = this.id('id'), out = this.text('out'), data = await this.request(`/v1/attachments/${id}`, undefined, {bytes: true, timeout: 120000}) as Buffer;
       // wx: never replaces a file. The caller names the file, not the room: a name from a room could be one that a program here obeys.
-      try { await writeFile(out, data, {flag: 'wx'}); } catch (e) { throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new CliError('The file of --out exists already. Nothing was written; choose another name.', EXIT.conflict, 'file_exists') : usage('The file of --out could not be written'); }
+      try { await this.local.save(out, data); } catch (e) { throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new CliError('The file of --out exists already. Nothing was written; choose another name.', EXIT.conflict, 'file_exists') : usage('The file of --out could not be written'); }
       return {id, saved: out, size: data.length, link: this.link, next: []};
     }
     if (action !== 'list') throw usage('Use file list --room ROOM, or file get --id ID --out FILE');
@@ -138,9 +156,9 @@ export class Loop {
   private async inbox() {
     this.allowed('inbox', 'room', 'page');
     const room = this.has('room') ? await this.room() : undefined, {waits} = await readInbox(this.get, await this.look(true), room);
-    const {rows, total, page, pages: count} = this.paged(waits, PER_PAGE), at = room ? ['--room', room] : [];
+    const {rows: [rows = []], page, pages: count} = this.paged(waitPages(waits, PER_PAGE), 1), total = waits.length, at = room ? ['--room', room] : [];
     this.link = this.page.inbox;
-    return {summary: total ? `${total} thing${total === 1 ? ' needs' : 's need'} the owner.` : 'Nothing needs the owner.', total, page, pages: count, waiting: rows, link: this.link,
+    return {summary: total ? `${total} thing${total === 1 ? ' needs' : 's need'} the owner.` : 'Nothing needs the owner.', ...total ? {naming: CODE_RULE} : {}, total, page, pages: count, waiting: rows, link: this.link,
       next: [...page < count ? [this.run('inbox', ...at, '--page', page + 1)] : [], ...nextFor(rows[0]).slice(0, 4)]};
   }
   /** A step, an action or a Council decision: read all of it, or decide it with the owner's own sign-in. */
@@ -150,7 +168,7 @@ export class Loop {
     const id = this.id('id'), step = (await this.get<StepApproval[]>('/v1/step-approvals')).find(s => s.id === id);
     const asked = step ? undefined : (await this.get<{items: WaitingRequestItem[]}>('/v1/governance/waiting')).items.find(r => r.id === id);
     if (!step && !asked) throw new CliError('No step, action or decision with this id waits. It may have been decided or expired.', EXIT.notFound, 'not_waiting');
-    this.link = step ? this.page.room(step.roomId) : asked!.kind === 'action' ? this.page.action(id) : this.page.decision(id);
+    this.link = step ? this.page.step(step.id) : asked!.kind === 'action' ? this.page.action(id) : this.page.decision(id);
     if (this.assistant) throw new CliError('An assistant may not read or decide this. Only the owner can, in Synauta.', EXIT.notAllowed, 'assistant_not_allowed');
     const act = (choose: string, ...more: string[]) => this.run('inbox', 'decide', '--id', id, '--choose', choose, ...more);
     if (action === 'show') {
@@ -175,28 +193,29 @@ export class Loop {
   private async watch(): Promise<Answer> {
     this.allowed('watch', 'plan', 'item', 'room', 'minutes', 'seen');
     if (['plan', 'item', 'room'].filter(k => this.has(k)).length !== 1) throw usage('Use watch with one of --plan ID, --item ID or --room ROOM');
-    const minutes = watchMinutes(this.values.minutes as string | undefined), seen = typeof this.values.seen === 'string' ? this.values.seen.split(',').map(s => s.trim()).filter(Boolean) : [];
-    const target: Target = this.has('room') ? {kind: 'room', id: await this.room()} : this.has('plan') ? {kind: 'plan', id: this.id('plan')} : {kind: 'item', id: this.id('item')};
+    const minutes = !this.local ? 0 : watchMinutes(this.values.minutes as string | undefined), seen = typeof this.values.seen === 'string' ? this.values.seen.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const target: Target = this.has('room') ? {kind: 'room', id: await this.room()} : this.has('plan') ? {kind: 'plan', id: await this.named('plan')} : {kind: 'item', id: await this.named('item')};
     const once = async (before: Reading | undefined, timeout: number) => {
       const get: Get = path => this.get(path, timeout);
       const reading = await read(get, await this.look(target.kind === 'room', get), target, before);
       this.link = reading.link; return reading;
     };
-    const {result, reading, fresh, connectionLost} = await watch(once, {minutes, seen, ...this.interval ? {interval: this.interval} : {}});
-    const known = reading.waits.map(w => w.id), what = `"${reading.title}"`;
+    const {result, reading, fresh, connectionLost} = await watch(once, {minutes, seen});
+    const shown = waitPages(fresh, PER_PAGE)[0] ?? [], known = reading.waits.map(w => w.id), what = named(reading.code, reading.title);
     const summary = result === 'needs_person' ? `${what} needs a person: ${fresh[0]!.question}${fresh.length > 1 ? ` And ${fresh.length - 1} more.` : ''}`
-      : result === 'ended' ? target.kind === 'room' ? `${what}: ${reading.ended}.` : `${what} ended: ${reading.ended!.replaceAll('_', ' ')}.` : `${what} did not need anything new within ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+      : result === 'ended' ? target.kind === 'room' ? `${what}: ${reading.ended}.` : `${what} ended: ${reading.ended!.replaceAll('_', ' ')}.` : !this.local ? `${what} has no new decision now.` : `${what} did not need anything new within ${minutes} minute${minutes === 1 ? '' : 's'}.`;
     const again = [`--${target.kind}`, target.id, ...known.length ? ['--seen', known.join(',')] : []];
-    return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), [target.kind]: target.id, progress: reading.progress, waiting: fresh.slice(0, PER_PAGE), ...fresh.length > PER_PAGE ? {more: fresh.length - PER_PAGE} : {},
+    return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), ...reading.code ? {code: reading.code} : {}, [target.kind]: target.id, progress: reading.progress, waiting: shown, ...fresh.length > shown.length ? {more: fresh.length - shown.length} : {},
       ...known.length > fresh.length ? {stillWaiting: known.length - fresh.length} : {}, ...connectionLost ? {connectionLost} : {}, link: reading.link,
       next: result === 'ended' ? target.kind === 'room' ? [this.run('work', 'list', '--room', target.id)] : [this.run('work', 'show', `--${target.kind}`, target.id)]
         : [...nextFor(fresh[0]), this.run('watch', ...again), ...result === 'time_limit' && target.kind !== 'room' ? [this.run('work', 'show', `--${target.kind}`, target.id)] : []]}};
   }
 
-  /** An item of the plan by its number or id. */
+  /** An item of the plan by its code, its number in the order or its id. */
   private planItem(plan: WorkPlan, value = this.text('item')): PlanItem {
-    const found = plan.items.find(i => i.id === value || String(i.position) === value.replace(/^#/, ''));
-    if (!found) throw new CliError(`The plan has no item ${short(value, 40)}. It has: ${plan.items.map(i => i.position).join(', ') || 'none'}`, EXIT.notFound, 'work_plan_item_not_found');
+    const code = value.trim().toUpperCase();
+    const found = plan.items.find(i => i.id === value || i.code === code || String(i.position) === value.replace(/^#/, ''));
+    if (!found) throw new CliError(`The plan has no item ${short(value, 40)}. It has: ${plan.items.map(i => i.code ?? i.position).join(', ') || 'none'}`, EXIT.notFound, 'work_plan_item_not_found');
     return found;
   }
   /** What --title, --brief and the like change in an item. */
@@ -221,10 +240,10 @@ export class Loop {
   }
   private async itemShown(plan: WorkPlan, i: PlanItem) {
     const seats = await this.seats(plan.roomId), {brief, acceptance, planFirst, finishInstruction, finishTarget, limits} = i.spec;
-    const at = ['--plan', plan.id, '--item', i.position], following = plan.items.find(x => x.position > i.position);
-    return {...planSummary({...plan, items: [i]}, seats).items[0]!, dependsOn: i.dependsOn.map(d => plan.items.find(x => x.id === d)?.position ?? null), selected: i.selected, milestone: i.milestone, brief, acceptance, planFirst, finishInstruction, finishTarget, limits, link: this.link,
+    const at = ['--plan', plan.id, '--item', i.code ?? i.position], following = plan.items.find(x => x.position > i.position);
+    return {...planSummary({...plan, items: [i]}, seats).items[0]!, dependsOn: i.dependsOn.map(d => { const on = plan.items.find(x => x.id === d); return on?.code ?? on?.position ?? null; }), selected: i.selected, milestone: i.milestone, brief, acceptance, planFirst, finishInstruction, finishTarget, limits, link: this.link,
       next: [...!i.workItemId ? [this.run('plan', 'edit', ...at, '--brief', 'FILE'), this.run('plan', 'remove', ...at)] : [this.run('work', 'show', '--item', i.workItemId)], ...['stopped', 'failed'].includes(i.status) ? [this.run('plan', 'rerun', ...at)] : [],
-        ...following ? [this.run('plan', 'item', '--plan', plan.id, '--item', following.position)] : [], this.run('work', 'show', '--plan', plan.id)]};
+        ...following ? [this.run('plan', 'item', '--plan', plan.id, '--item', following.code ?? following.position)] : [], this.run('work', 'show', '--plan', plan.id)]};
   }
   private async plans(action: string): Promise<Answer> {
     const name = `plan ${action}`, control = async (what: string) => {
@@ -244,9 +263,10 @@ export class Loop {
         return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/start`, {itemIds: [...new Set(chosen.map(i => i.id))], ...decisionId ? {decisionId} : {}}) as WorkPlan)};
       }
       case 'answer': {
-        this.allowed(name, 'plan', 'text', 'wait');
-        const plan = await this.plan(), note = this.text('text');
+        this.allowed(name, 'plan', 'text', 'choose', 'wait');
+        const number = this.chosenAnswer(), plan = await this.plan(), note = number ? '' : this.text('text');
         if (plan.leadQuestionId) {
+          if (number) throw usage('The plan\'s own question has no numbered answers. Answer it with --text');
           this.same(planKey(plan));
           return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/answer`, {note, questionId: plan.leadQuestionId, ...this.has('wait') && plan.decision?.decisionId ? {decisionId: plan.decision.decisionId} : {}}) as WorkPlan)};
         }
@@ -256,7 +276,7 @@ export class Loop {
         const one = asking.length === 1 ? asking[0]! : asking.find(i => itemKey(i) === this.values.wait);
         if (!one) throw new CliError(asking.length ? 'Several items of the plan have a question. Answer each one.' : 'Nothing in the plan asks a question now.', EXIT.conflict, asking.length ? 'several_questions' : 'work_plan_no_question', {next: asking.length ? asking.map(i => this.run('work', 'answer', '--item', i.id, '--wait', itemKey(i), '--text', 'TEXT')) : [this.run('work', 'show', '--plan', plan.id)]});
         this.same(itemKey(one));
-        await this.decide(one, 'answer', note);
+        await (number ? this.answer(one, number) : this.decide(one, 'answer', note));
         return {answer: await this.planAnswer(await this.plan(plan.id))};
       }
       case 'extend': {
@@ -275,7 +295,7 @@ export class Loop {
         const added = after.items.find(i => !plan.items.some(x => x.id === i.id)) ?? after.items.at(-1)!;
         if (Object.keys(place).length) {
           try { after = await this.request(`/v1/plans/${plan.id}/items/${added.id}`, place, {method: 'PATCH'}) as WorkPlan; }
-          catch (e) { if (e instanceof CliError) throw new CliError(`Item ${added.position} was added, but without ${Object.keys(place).join(', ')}: ${e.message}`, e.exit, e.code, {...e.details, next: [this.run('plan', 'item', '--plan', plan.id, '--item', added.position)]}); throw e; }
+          catch (e) { if (e instanceof CliError) throw new CliError(`Item ${added.code ?? added.position} was added, but without ${Object.keys(place).join(', ')}: ${e.message}`, e.exit, e.code, {...e.details, next: [this.run('plan', 'item', '--plan', plan.id, '--item', added.position)]}); throw e; }
         }
         return {answer: await this.itemShown(after, after.items.find(i => i.id === added.id)!)};
       }
@@ -305,6 +325,18 @@ export class Loop {
 
   private async decide(item: WorkItem, decision: string, note: string, extra: object = {}) {
     return this.request(`/v1/work/${item.id}/decision`, {decision, note, ...item.decision?.decisionId ? {decisionId: item.decision.decisionId} : {}, ...extra}) as Promise<WorkItem>;
+  }
+  /** `--choose N` of an answer. A number means something only for the question the caller saw, so it needs --wait. */
+  private chosenAnswer() {
+    if (!this.has('choose')) return null;
+    if (this.has('text')) throw usage('Give either --choose N or --text TEXT');
+    this.text('wait');
+    return this.number('choose', 1, 3);
+  }
+  private async answer(item: WorkItem, number: number) {
+    const body = answerByNumber(readyQuestion(item), number);
+    if (!body) throw new CliError('The question has no answer with this number. Nothing was sent; look at it again.', EXIT.conflict, 'ready_answer_not_found', {next: [this.run('work', 'show', '--item', item.id)]});
+    return this.request(`/v1/work/${item.id}/decision`, body) as Promise<WorkItem>;
   }
   private async work(action: string): Promise<Answer> {
     const name = `work ${action}`;
@@ -347,14 +379,14 @@ export class Loop {
         this.link = this.page.plan(plan.roomId, plan.id);
         return {answer: await this.planAnswer(plan)};
       }
-      case 'note': { this.allowed(name, 'item', 'text'); this.link = this.page.item(this.id('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${this.id('item')}/notes`, {note: this.text('text')}) as WorkItem)}; }
-      case 'stop': { this.allowed(name, 'item'); this.link = this.page.item(this.id('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${this.id('item')}/stop`, {}) as WorkItem)}; }
+      case 'note': { this.allowed(name, 'item', 'text'); this.link = this.page.item(await this.named('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${await this.named('item')}/notes`, {note: this.text('text')}) as WorkItem)}; }
+      case 'stop': { this.allowed(name, 'item'); this.link = this.page.item(await this.named('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${await this.named('item')}/stop`, {}) as WorkItem)}; }
       case 'extend-turn': {
-        this.allowed(name, 'item', 'minutes'); this.link = this.page.item(this.id('item'));
-        return {answer: await this.itemAnswer(await this.request(`/v1/work/${this.id('item')}/extend-turn`, {minutes: this.number('minutes', 5, 240)}) as WorkItem)};
+        this.allowed(name, 'item', 'minutes'); this.link = this.page.item(await this.named('item'));
+        return {answer: await this.itemAnswer(await this.request(`/v1/work/${await this.named('item')}/extend-turn`, {minutes: this.number('minutes', 5, 240)}) as WorkItem)};
       }
       case 'guide': {
-        this.allowed(name, 'item', 'text'); const id = this.id('item'); this.link = this.page.item(id);
+        this.allowed(name, 'item', 'text'); const id = await this.named('item'); this.link = this.page.item(id);
         const sent = await this.request(`/v1/work/${id}/guidance`, {text: this.text('text')}) as object;
         return {answer: {guidance: sent, link: this.link, next: [this.run('watch', '--item', id)]}};
       }
@@ -374,14 +406,26 @@ export class Loop {
         if (!item.signIn) throw new CliError('The item does not wait for a sign-in.', EXIT.conflict, 'sign_in_ended');
         return {answer: await this.itemAnswer(await this.decide(item, 'answer', '', {signIn: {requestId: item.signIn.requestId, outcome: {'signed-in': 'completed', 'decline-sign-in': 'declined', 'renew-sign-in': 'renew'}[action]}}))};
       }
+      case 'ask-again': case 'refuse-step': {
+        this.allowed(name, 'item', 'text', 'wait');
+        if (this.assistant && action === 'refuse-step') throw new CliError('An assistant may not answer for a step. Only the owner can, in Synauta.', EXIT.notAllowed, 'assistant_not_allowed');
+        const {item} = await this.item(); this.same(itemKey(item));
+        return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : ''))};
+      }
       case 'accept': case 'send-back': case 'answer': {
-        this.allowed(name, 'item', 'text', 'wait', ...action === 'accept' ? ['waive-checks'] : []);
-        if (action === 'send-back' || this.values['waive-checks']) this.text('text');
+        this.allowed(name, 'item', 'text', 'wait', 'choose', ...action === 'accept' ? ['waive-checks'] : []);
+        const number = this.chosenAnswer();
+        if (number && action === 'accept' && !this.values['waive-checks']) throw usage('Choosing a waiver reason needs --waive-checks');
+        if (!number && (action === 'send-back' || this.values['waive-checks'])) this.text('text');
         // Checks are waived only as the owner saw them.
         if (this.values['waive-checks']) this.text('wait');
         const {item} = await this.item(); this.same(itemKey(item));
+        if (number && action === 'answer') return {answer: await this.itemAnswer(await this.answer(item, number))};
+        const decision = action.replace('-', '_');
+        const reason = number && item.decision?.options.find(o => o.action === decision)?.reasons?.find(r => r.number === number);
+        if (number && !reason) throw usage('Choose a reason listed for this action');
         const waive = this.values['waive-checks'] ? {waiveChecks: item.blockingChecks.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {};
-        return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : '', waive))};
+        return {answer: await this.itemAnswer(await this.decide(item, decision, reason ? reason.text : typeof this.values.text === 'string' ? this.values.text : '', waive))};
       }
       default: throw usage('Unknown work command. See --help.');
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: the whole loop of a plan with only the command line. Runs the built CLI as its users do, against a server
 // on a loopback port; the agents are synthetic.
+import { chatClient } from './chat-client.js';
 import { testSoftware } from './software.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -36,7 +37,7 @@ const hangUp = () => new Promise<void>(resolve => { server.close(() => resolve()
 beforeEach(async () => {
   owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Synthetic owner',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
   key = randomBytes(32).toString('hex'); home = await mkdtemp(join(dir, 'home-')); await writeFile(join(home, 'key'), key, {mode: 0o600});
-  workspaces = createWorkspaces({pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: 'https://rooms.example.invalid', ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+  workspaces = createWorkspaces({mcpEnabled: true, pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: 'https://rooms.example.invalid', ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
   store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store);
   await listen(0);
 });
@@ -115,7 +116,7 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   // Review and change the items.
   expect(await ok('plan', 'item', '--plan', plan, '--item', '1')).toMatchObject({position: 1, title: 'Book the park', brief: 'Book the park for the clean-up day.', acceptance: ['Book the park is confirmed'], maker: '@maker'});
   expect(await ok('plan', 'edit', '--plan', plan, '--item', '2', '--title', 'Print and hang posters', '--brief', await file('Print twenty and hang them.'), '--acceptance', await file('- Twenty posters hang'), '--after', '1'))
-    .toMatchObject({title: 'Print and hang posters', brief: 'Print twenty and hang them.', acceptance: ['Twenty posters hang'], dependsOn: [1]});
+    .toMatchObject({title: 'Print and hang posters', brief: 'Print twenty and hang them.', acceptance: ['Twenty posters hang'], dependsOn: [expect.stringMatching(/^[A-Z0-9]+-1$/)]});
   await ok('plan', 'remove', '--plan', plan, '--item', '3');
   expect(await ok('plan', 'add', '--plan', plan, '--title', 'Thank the volunteers', '--brief', await file('Write a note.'), '--reviewer', 'reviewer', '--after', '2', '--selected', 'no')).toMatchObject({title: 'Thank the volunteers', maker: null});
   // Start two of the three, follow, answer the question, accept each item.
@@ -123,6 +124,11 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   await r.turn('maker', question);
   const asked = await ok('watch', '--plan', plan, '--minutes', '1');
   expect(asked.waiting[0]).toMatchObject({needs: 'question', question: 'Which day?', choices: ['Saturday', 'Sunday']});
+  const waitingItem = (await store.work.plans.get(plan)).items[0]!.workItemId!;
+  for (const response of [asked, await ok('inbox'), await ok('work', 'show', '--item', waitingItem)]) {
+    expect(JSON.stringify(response)).not.toContain('work accept');
+  }
+  expect(await run(['work', 'accept', '--item', waitingItem])).toMatchObject({code: 7, error: {error: 'work_decision_not_allowed'}});
   await ok('plan', 'answer', '--plan', plan, '--text', 'Saturday');
   const again = await r.claim('maker'); expect(again.task?.work?.carry).toContain('Saturday');
   await r.finish('maker', again, ready); await r.turn('reviewer', approve);
@@ -133,9 +139,8 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   const item = (await ok('work', 'show', '--plan', plan)).items[1].workItemId as string;
   expect(await ok('work', 'accept', '--item', item)).toMatchObject({state: 'accepted'});
   const done = await ok('watch', '--plan', plan);
-  expect(done.waiting[0]).toMatchObject({kind: 'plan', needs: 'acceptance'});
-  expect(await ok('plan', 'accept', '--plan', plan)).toMatchObject({state: 'completed', outcome: 'completed', waiting: []});
-  expect(await ok('watch', '--plan', plan)).toMatchObject({result: 'ended', summary: '"Clean-up day" ended: completed.'});
+  expect(done.waiting).toEqual([]);
+  expect(await ok('watch', '--plan', plan)).toMatchObject({result: 'ended', summary: expect.stringMatching(/^[A-Z0-9]+-P1 "Clean-up day" ended: completed\.$/)});
 });
 
 it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeout: 90000}, async () => {
@@ -148,7 +153,7 @@ it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeou
   const venue = (await plans.get(plan.id)).items[0]!.workItemId!;
   await ok('work', 'stop', '--item', venue);
   const ended = (await ok('work', 'show', '--plan', plan.id)).waiting[0];
-  await offered(exitOf(ended, 'Run #1 again').command);
+  await offered(exitOf(ended, '-1 again').command);
   expect((await plans.get(plan.id)).items[0]!).toMatchObject({status: 'queued'});
   // A lead that asks: the option itself is the command.
   await plans.update(plan.id, {lead: {participantId: r.agents.planner!.id, integration: ''}});
@@ -173,13 +178,42 @@ it('waives only the blocking checks that the owner saw', {timeout: 60000}, async
   await r.turn('maker', {...ready, outputs, externalChecks} as never); await r.turn('reviewer', {...approve, outputs} as never);
   await store.work.setChecksNotRequired(item.id, ['Build']);
   const seen = (await ok('inbox')).waiting[0]; expect(seen.blockingChecks).toEqual(['Lint: pending']);
-  const words = (exitOf(seen, 'Waive').command as string).replace('WHY', 'Lint.').split(' ').slice(1);
+  const choice = exitOf(seen, 'Waive');
+  expect(choice).toMatchObject({number: 1, sends: 'I accept without these checks'});
+  const words = choice.command.split(' ').slice(1);
   // Build is required again: the old command does nothing, and a watch reports the changed list.
   await store.work.setChecksNotRequired(item.id, []);
   expect(await run(words)).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
   expect((await pool.query('SELECT state,check_waivers FROM work_items WHERE id=$1', [item.id])).rows[0]).toMatchObject({state: 'ready_for_you', check_waivers: []});
   const now = (await ok('watch', '--item', item.id, '--seen', seen.id)).waiting[0]; expect([...now.blockingChecks].sort()).toEqual(['Build: pending', 'Lint: pending']);
-  expect(await ok(...(exitOf(now, 'Waive').command as string).replace('WHY', 'Both.').split(' ').slice(1))).toMatchObject({state: 'accepted'});
+  expect(await offered(exitOf(now, 'Waive').command)).toMatchObject({state: 'accepted'});
+  const history = await store.work.get(item.id);
+  expect(history.events.find(e => e.type === 'checks_waived')?.detail).toMatchObject({
+    note: choice.sends, explanation: 'The owner gave no other reason.', checks: expect.arrayContaining([expect.objectContaining({name: 'Build'}), expect.objectContaining({name: 'Lint'})])});
+});
+
+it('offers identical numbered reasons in the CLI and MCP, with waivers reserved for the owner', async () => {
+  const r = await room(), {call, client} = await chatClient(workspaces, owner, {rooms: [r.id], acceptWork: true});
+  for (const via of ['cli', 'mcp']) {
+    const item = await store.work.create(r.id, r.spec('Site'));
+    const outputs = [{kind: 'commit', repository: 'example/site', commit: 'a'.repeat(40)}];
+    const externalChecks = [{output: 1, name: 'Build', status: 'cancelled', observedAt: new Date().toISOString()}];
+    await r.turn('maker', {...ready, outputs, externalChecks} as never);
+    await r.turn('reviewer', {...approve, outputs} as never);
+    const shown = (await ok('watch', '--item', item.id)).waiting[0];
+    const reasons = (wait: Json) => wait.exits.filter((e: Json) => e.number).map(({number, sends}: Json) => ({number, sends}));
+    const chat = (await call('watch', {item: item.id})).waiting as Json[];
+    expect(reasons(chat[0]!)).toEqual(reasons(shown));
+    expect(exitOf(chat[0]!, 'Waive')).toMatchObject({needs: 'the owner'});
+    expect(exitOf(chat[0]!, 'Waive').command).toBeUndefined();
+    const back = exitOf(shown, 'Send back');
+    expect(back).toMatchObject({number: 1, sends: 'Run the cancelled checks again'});
+    if (via === 'cli') await offered(back.command);
+    else await call('work', {action: 'send-back', item: item.id, wait: shown.id, choose: 1});
+    expect((await store.work.get(item.id)).events.find(e => e.type === 'note')?.detail.note).toBe(back.sends);
+    await store.work.decide(item.id, 'stop', '');
+  }
+  await client.close();
 });
 
 it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60000}, async () => {
@@ -188,13 +222,13 @@ it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60
   const turn = await r.claim('maker'), before = run(['watch', '--room', r.id, '--minutes', '1']);
   await new Promise(resolve => setTimeout(resolve, 2500));
   await ok('plan', 'stop', '--plan', plan.id);
-  expect(await run(['watch', '--room', r.id, '--minutes', '0.05'])).toMatchObject({code: 3, json: {result: 'time_limit', progress: {underWay: ['Venue']}}});
+  expect(await run(['watch', '--room', r.id, '--minutes', '0.05'])).toMatchObject({code: 3, json: {result: 'time_limit', progress: {underWay: [expect.stringMatching(/^[A-Z0-9]+-1 "Venue"$/)]}}});
   // A watch from before the stop goes on too, until the item needs a person.
   await r.finish('maker', turn, question);
   const asked = await before; expect(asked).toMatchObject({code: 0, json: {result: 'needs_person', waiting: [{needs: 'question', title: 'Venue'}]}});
   const last = run(['watch', '--room', r.id, '--minutes', '1', '--seen', asked.json.waiting[0].id]);
   await new Promise(resolve => setTimeout(resolve, 2500)); await ok('work', 'stop', '--item', (await store.work.plans.get(plan.id)).items[0]!.workItemId!);
-  expect(await last).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+  expect(await last).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringMatching(/-1 "Venue" ended_unmet/)}});
 });
 
 it('leaves out whole outputs that do not fit, and says where all of them are', {timeout: 60000}, async () => {
@@ -230,7 +264,7 @@ it('returns from watch within seconds, waits out a lost connection, skips what w
   // A room: ends when its work ends.
   const other = run(['watch', '--room', r.title, '--minutes', '1', '--seen', (await ok('inbox')).waiting[0].id]);
   await new Promise(resolve => setTimeout(resolve, 2500)); await store.work.decide(item.id, 'stop', '');
-  expect(await other).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+  expect(await other).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringMatching(/-1 "Venue" ended_unmet/)}});
   // Without a server there is nothing to wait for.
   await hangUp(); expect(await run(['watch', '--item', item.id])).toMatchObject({code: 8, error: {error: 'unreachable'}}); await listen(port);
 });
@@ -288,11 +322,22 @@ it('tells an assistant which permission is missing and where the owner can do it
   const inbox = await as('inbox');
   expect(inbox.json).toMatchObject({total: 1, waiting: [{title: 'Book the venue'}]});
   expect(inbox.text).not.toContain('Secret');
-  expect(inbox.json.waiting[0].exits.map((e: Json) => [Boolean(e.command), e.needs ?? null])).toEqual([[false, expect.stringContaining('accept_work')], [true, null], [true, null]]);
-  expect(inbox.json.waiting[0].exits[1].command).toMatch(/ --assistant$/);
+  const exits = inbox.json.waiting[0].exits;
+  expect(exits).toMatchObject([
+    {number: 1, sends: 'Please revise and resubmit', command: expect.stringMatching(/work send-back .* --choose 1 --assistant$/)},
+    {needs: expect.stringContaining('accept_work'), link: expect.stringContaining('#room=')},
+    {command: expect.stringMatching(/work send-back .* --text TEXT --assistant$/)},
+    {command: expect.stringMatching(/work stop .* --assistant$/)},
+  ]);
+  expect(exits[1].command).toBeUndefined();
   const item = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await as('work', 'accept', '--item', item)).toMatchObject({code: 5, error: {permission: 'accept_work', link: expect.stringContaining(item)}});
   expect(await as('work', 'extend', '--item', item)).toMatchObject({code: 5, error: {error: 'assistant_not_allowed', link: expect.stringContaining(item)}});
+  // It learns the codes and the rule with the answers, and can use a code in place of an id.
+  const {code} = (await store.work.get(item)).item;
+  expect(inbox.json).toMatchObject({naming: expect.stringContaining('fixed codes'), waiting: [{code: `${code} Q1`}]});
+  expect(await as('work', 'show', '--item', code!.toLowerCase())).toMatchObject({code: 0, json: {id: item, code, naming: expect.stringContaining('fixed codes')}});
+  expect(await as('work', 'show', '--item', (await store.work.list(other.id))[0]!.code!)).toMatchObject({code: 6, error: {error: 'code_not_found'}});
   // Something in another room does not exist for it.
   expect(await as('watch', '--room', other.id)).toMatchObject({code: 6});
   // It learns that an action and a Council decision wait, not what they are, and cannot decide them.
@@ -339,6 +384,16 @@ it('lists the files of a room and saves one, without replacing a file or reachin
   const rest = await run(['file', 'list', '--room', r.id, '--before', String(first.json.files[19].message), '--assistant']);
   expect(rest.json).toMatchObject({next: []}); expect(new Set([...first.json.files, ...rest.json.files].map((f: Json) => f.name)).size).toBe(28);
   const out = join(home, 'saved.md'), id = first.json.files[0].id as string;
+  const chat = await chatClient(workspaces,owner,{rooms:[r.id]});
+  expect((await chat.call('files',{action:'list',room:r.id})).files).toEqual(first.json.files);
+  const resource = (await chat.raw('files',{action:'get',id})).content[1];
+  if (resource?.type !== 'resource' || !('blob' in resource.resource)) throw new Error('Missing file');
+  expect(Buffer.from(resource.resource.blob,'base64').toString()).toBe('Grüße '+String(first.json.files[0].name).slice(0,2));
+  const missing = (id:string) => chat.call('files',{action:'get',id},true);
+  expect(await missing(secret)).toEqual(await missing(randomUUID()));
+  const large = await upload(r.id,'large.txt','a'.repeat(256*1024+1)); await post(r.id,large);
+  expect(await missing(large)).toMatchObject({error:'file_too_large'});
+  await chat.client.close();
   const saved = await run(['file', 'get', '--id', id, '--out', out, '--assistant']); answered(saved);
   expect(saved.json).toMatchObject({id, saved: out, size: 10}); expect(await readFile(out, 'utf8')).toBe(`Grüße ${String(first.json.files[0].name).slice(0, 2)}`);
   expect(await run(['file', 'get', '--id', first.json.files[1].id, '--out', out, '--assistant'])).toMatchObject({code: 7, error: {error: 'file_exists'}});
@@ -347,4 +402,257 @@ it('lists the files of a room and saves one, without replacing a file or reachin
   expect(await run(['file', 'list', '--room', other.id, '--assistant'])).toMatchObject({code: 6});
   expect(await run(['file', 'get', '--id', id, '--assistant'])).toMatchObject({code: 2});
   await expect(readFile(join(home, 'no.md'))).rejects.toThrow();
+});
+
+it('shows the numbered answers of a question and sends the one chosen for that question only', {timeout: 90000}, async () => {
+  const r = await room(), work = await store.work.create(r.id, r.spec('Venue'));
+  for (const a of Object.values(r.agents)) await pool.query("UPDATE runners SET features=features || '[\"ready-answers\"]'::jsonb WHERE id=$1", [a.runner]);
+  const answers = [{label: 'Book the park', text: 'Book the park for Saturday. Do not pay yet.', recommended: true}, {label: 'Book the hall', text: 'Book the hall instead.'}];
+  const asks = (ask: string): TurnResultInput => ({type: 'question', question: 'Both are free.', ask, answers, briefing} as never);
+  await r.turn('maker', asks('Which place shall I book?'));
+  const wait = (await ok('inbox')).waiting[0];
+  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {do: 'Stop work item'}]});
+  // An assistant sees the same answers in the same order.
+  await assistant([r.id]);
+  const seen = (await run(['inbox', '--assistant'], 'assistant')).json.waiting[0];
+  expect(seen.exits.slice(0, 2).map((e: Json) => [e.number, e.do, e.sends])).toEqual(wait.exits.slice(0, 2).map((e: Json) => [e.number, e.do, e.sends]));
+  const [, waitId] = /--wait (\S+)/.exec(wait.exits[0].command)!, at = ['work', 'answer', '--item', work.id];
+  for (const bad of [['--choose', '1'], ['--wait', waitId!, '--choose', '4'], ['--wait', waitId!, '--choose', 'one'], ['--wait', waitId!, '--choose', '1', '--text', 'Also pay.']]) expect((await run([...at, ...bad])).code, bad.join(' ')).toBe(2);
+  expect(await run([...at, '--wait', waitId!, '--choose', '3'])).toMatchObject({code: 7, error: {error: 'ready_answer_not_found'}});
+  expect((await run(['work', 'accept', '--item', work.id, '--wait', waitId!, '--choose', '1'])).code).toBe(2);
+  const sent = await run(/ (.*)$/.exec(seen.exits[1].command)![1]!.split(' '), 'assistant');
+  expect(sent.code, JSON.stringify(sent.error)).toBe(0);
+  const next = await r.claim('maker'); expect(next.task?.work?.carry).toContain('Book the hall instead.');
+  // The next question is another wait. The number seen before does not answer it.
+  await r.finish('maker', next, asks('May I pay the deposit?'));
+  expect((await run([...at, '--wait', waitId!, '--choose', '1'])).code).toBe(7);
+  expect((await ok('inbox')).waiting[0]).toMatchObject({question: 'May I pay the deposit?'});
+});
+
+it('never hides the end of an answer it offers to send, however many long ones wait', {timeout: 90000}, async () => {
+  const r = await room(), text = (n: number, i: number) => `Item ${n}, answer ${i}. `.padEnd(1286, 'Go on. ') + 'Do not publish.', all: string[] = [];
+  for (const a of Object.values(r.agents)) await pool.query("UPDATE runners SET features=features || '[\"ready-answers\"]'::jsonb WHERE id=$1", [a.runner]);
+  for (let n = 1; n <= 6; n++) {
+    await store.work.create(r.id, r.spec(`Item ${n}`));
+    const answers = [1, 2, 3].map(i => ({label: `Answer ${i}`, text: text(n, i)})); all.push(...answers.map(a => a.text));
+    await r.turn('maker', {type: 'question', question: 'Which one?', ask: 'Which one shall I take?', answers, briefing} as never);
+  }
+  const first = await ok('inbox'), found: Json[] = [...first.waiting];
+  expect(first).toMatchObject({total: 6, page: 1}); expect(first.pages).toBeGreaterThan(1);
+  for (let page = 2; page <= first.pages; page++) found.push(...(await ok('inbox', '--page', String(page))).waiting);
+  expect(found).toHaveLength(6);
+  const offers = found.flatMap(w => (w.exits as Json[]).filter(e => e.number));
+  expect(offers.map(e => e.sends).sort()).toEqual([...all].sort());
+  const watched = await ok('watch', '--room', r.id, '--minutes', '1');
+  expect(watched.waiting.length + watched.more).toBe(6);
+  for (const e of (watched.waiting as Json[]).flatMap(w => w.exits as Json[]).filter(e => e.number)) expect(all).toContain(e.sends);
+  await offered(offers[0]!.command);
+  expect((await r.claim('maker')).task?.work?.carry).toContain(offers[0]!.sends);
+});
+
+it('offers work acceptance only after submission and never for a missed permission', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Map'));
+  const blocked: TurnResultInput = {type: 'blocked', reason: 'Missing map.', needed: 'Send a map.', briefing};
+  const check = async (kind: string) => {
+    for (const response of [await ok('inbox'), await ok('work', 'show', '--item', item.id)]) {
+      expect(response.waiting[0].needs).toBe(kind);
+      expect(JSON.stringify(response)).not.toContain('work accept');
+    }
+    expect(await run(['work', 'accept', '--item', item.id])).toMatchObject({code: 7, error: {error: 'work_decision_not_allowed'}});
+  };
+  await r.turn('maker', blocked);
+  await check('blocked');
+  await ok('work', 'answer', '--item', item.id, '--text', 'Use the draft.');
+  const w = await r.claim('maker');
+  await new StepApprovals(runners).request(r.agents.maker!.runner, w.lease.runId, {fencingToken: w.lease.fencingToken,
+    requestKey: randomUUID(), title: 'Save draft', detail: 'Save draft', options: [{optionId: 'yes', name: 'Allow', kind: 'allow_once'}]});
+  await r.finish('maker', w, blocked);
+  await check('permission');
+  await ok('work', 'ask-again', '--item', item.id);
+  await r.turn('maker', ready);
+  await r.turn('reviewer', blocked);
+  const after = (await ok('inbox')).waiting[0];
+  expect(after.needs).toBe('blocked');
+  expect(await offered(exitOf(after, 'Accept').command)).toMatchObject({state: 'accepted'});
+});
+
+it('records the SDK path from room creation through a proposal, current answers and accepted result', {timeout:60000}, async()=>{
+  const models = await Promise.all(['maker','reviewer','planner'].map(name=>store.createModel({name,providerRef:'mock',model:name})));
+  for (const model of models) await runners.register(model.executionTarget.slice(7),{protocol:'v1',software:testSoftware,
+    features:[...FEATURES,'ready-answers'] as never,instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  const turn = async (position:number,result:object,carry?:string)=>{
+    const runner = models[position]!.executionTarget.slice(7), w = (await runners.claim(runner,randomUUID())).work!;
+    if (carry) expect(w.task?.work?.carry).toContain(carry);
+    const lease = {runId:w.lease.runId,fencingToken:w.lease.fencingToken};
+    await runners.event(runner,EventPost.parse({...lease,sequence:1,event:{type:'turn_result',result}}));
+    await runners.complete(runner,CompletePost.parse({...lease,status:'succeeded',text:'Synthetic reply'}));
+  };
+  const {call,calls,client} = await chatClient(workspaces,owner,{rooms:[],startPlans:true,acceptWork:true,
+    createRooms:{agentIds:models.map(m=>m.id),projects:[]}});
+  const made = await call('rooms',{action:'create',title:'Park',agents:'maker,reviewer,planner',mode:'collaborative',template:'general'});
+  const id = String(made.id);
+  await assistant([id],{startPlans:true,acceptWork:true});
+  const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
+  const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner',asks:'every-step'})).id;
+  expect(await call('watch',{plan})).toHaveProperty('poll');
+  await turn(2,proposal(proposed('park','Book the park')));
+  await call('plans',{action:'edit',plan,item:'1',title:'Choose a park'});
+  expect(await call('plans',{action:'start',plan})).toMatchObject({state:'running'});
+  const item = (await store.work.plans.get(String(plan))).items[0]!.workItemId!;
+  const answers = [{label:'Use the park',text:'Choose the park. Do not pay.',recommended:true},{label:'Use the hall',text:'Reserve the hall.'}];
+  let previous = '';
+  for (const type of ['question','blocked']) {
+    await turn(0,{type,briefing,ask:'Which place?',answers,...type==='question'?{question:'Which place?'}:{reason:'No venue.',needed:'Choose one.'}},previous ? answers[1]!.text : undefined);
+    const shown = (await cli('inbox')).json.waiting[0];
+    const wait = String(shown.id);
+    expect(await call('inbox')).toMatchObject({waiting:[{id:wait,needs:type,exits:shown.exits}]});
+    expect(JSON.stringify(shown.exits)).not.toContain('work accept');
+    const refused = await cli('work','accept','--item',item);
+    expect(refused.error.error).toBe('work_decision_not_allowed');
+    expect(await call('work',{action:'accept',item},true)).toMatchObject({error:refused.error.error});
+    for (const [key,choose] of [[wait,3],[previous || 'stale',1]] as const) {
+      const failed = await cli('work','answer','--item',item,'--wait',key,'--choose',String(choose));
+      expect(failed.code).toBe(7);
+      expect(await call('work',{action:'answer',item,wait:key,choose},true)).toMatchObject({error:failed.error.error});
+    }
+    await call('plans',{action:'answer',plan,wait,choose:2});
+    previous = wait;
+  }
+  await turn(0,ready,answers[1]!.text); await turn(1,approve);
+  expect(await call('work',{action:'accept',item})).toMatchObject({state:'accepted'});
+  expect(await call('plans',{action:'show',plan})).toMatchObject({outcome:'completed'});
+  expect(calls.slice(0,5)).toEqual(['rooms create','propose_plan','watch','plans edit','plans start']);
+  expect(calls.filter(s=>s==='plans answer')).toHaveLength(2);
+  expect(calls.slice(-2)).toEqual(['work accept','plans show']);
+  await client.close();
+});
+
+it.each([0,1,2,3,4,5,6,7])('matches the CLI with Start, Accept and Create mask %i', {timeout:90000}, async mask=>{
+  const startPlans = Boolean(mask&1), acceptWork = Boolean(mask&2), create = Boolean(mask&4);
+  const access = {startPlans,acceptWork,...create ? {createRooms:{agentIds:[],projects:[]}} : {}};
+  const a = await room(), b = await room(), hidden = await room(), ids = [a.id,b.id];
+  await assistant(ids,access);
+  const {client,call,raw} = await chatClient(workspaces,owner,{rooms:ids,...access});
+  const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
+  const compare = async (args:string[],name:string,params:Json,permission?:string) => {
+    const left = await cli(...args), right = await call(name,params,Boolean(permission));
+    expect(left.code,JSON.stringify(left.error)).toBe(permission ? 5 : 0);
+    if (permission) {
+      expect(left.error.permission).toBe(permission);
+      expect(right).toMatchObject({error:left.error.error,permission,message:left.error.message,
+        link:left.error.link.replace(new URL(left.error.link).origin,workspaces.auth.origin)});
+    }
+    return right;
+  };
+  // State-dependent actions can reach the same business refusal on both surfaces.
+  const refused = async (args:string[],name:string,params:Json) => {
+    const left = await cli(...args), right = await call(name,params,true);
+    expect(left.code).not.toBe(0);
+    expect(right.error).toBe(left.error.error);
+    expect(right.permission).toBe(left.error.permission);
+  };
+  const creation = create ? undefined : 'create_rooms';
+  await compare(['room','list'],'rooms',{action:'list'});
+  await compare(['rooms','say','--room',a.id,'--text','Hello','--no-wait'],'messages',{action:'send',room:a.id,text:'Hello'});
+  await compare(['rooms','history','--room',a.id],'messages',{action:'list',room:a.id});
+  await refused(['contitext','save','--room',a.id,'--message','1','--kind','decision'],'save_to_project',{room:a.id,message:1,kind:'decision'});
+  const absent = randomUUID();
+  await refused(['file','get','--id',absent,'--out',join(home,'absent.md')],'files',{action:'get',id:absent});
+  await compare(['contitext','project','list'],'room_choices',{action:'projects'},creation);
+  await compare(['room','options'],'room_choices',{action:'options'},creation);
+  await compare(['template','list'],'room_choices',{action:'templates'},creation);
+  await compare(['room','create','--title','CLI','--template','general'],'rooms',{action:'create',title:'Chat',template:'general'},creation);
+  await compare(['room','show','--room',a.id],'rooms',{action:'show',room:a.id});
+  await compare(['inbox'],'inbox',{});
+  await compare(['work','list'],'work',{action:'list'});
+  await compare(['file','list','--room',a.id],'files',{action:'list',room:a.id});
+  const missing = (room:string)=>call('rooms',{action:'show',room},true);
+  expect(await missing(hidden.id)).toEqual(await missing(randomUUID()));
+  expect(await missing(hidden.title)).toEqual(await missing('Absent room'));
+  expect(JSON.stringify(await call('rooms',{action:'list'}))).not.toContain(hidden.id);
+  for (const [name,args] of [
+    ['work',{action:'signed-in'}],['work',{action:'refuse-step'}],['work',{action:'extend'}],
+    ['work',{action:'accept','waive-checks':true}],['plans',{action:'edit',plan:randomUUID(),limits:{}}],
+    ['rooms',{action:'create',title:'Unsafe',template:'general',standingGrants:[]}],
+    ['inbox',{action:'decide'}],['request_approval',{}],['consume_approval',{}]
+  ] as const) await expect(raw(name,args)).rejects.toMatchObject({code:-32602});
+  const plan = await store.work.plans.create(a.id,{title:'Venue',autonomy:'every_step',items:[a.spec('Map')]});
+  await compare(['plan','edit','--plan',plan.id,'--item','1','--title','Map'],'plans',{action:'edit',plan:plan.id,item:'1',title:'Map'});
+  const other = await store.work.plans.create(b.id,{title:'Venue',autonomy:'every_step',items:[b.spec('Map')]});
+  await compare(['work','show','--plan',plan.id],'plans',{action:'show',plan:plan.id});
+  await compare(['watch','--plan',plan.id],'watch',{plan:plan.id});
+  await compare(['plan','item','--plan',plan.id,'--item','1'],'plans',{action:'item',plan:plan.id,item:'1'});
+  await compare(['plan','add','--plan',plan.id,'--title','Extra','--brief',await file('Test'),'--reviewer','reviewer'],
+    'plans',{action:'add',plan:other.id,title:'Extra',brief:'Test',reviewer:'reviewer'});
+  await compare(['plan','remove','--plan',plan.id,'--item','2'],'plans',{action:'remove',plan:other.id,item:'2'});
+  await refused(['plan','accept','--plan',plan.id],'plans',{action:'accept',plan:plan.id});
+  await refused(['plan','rerun','--plan',plan.id,'--item','1'],'plans',{action:'rerun',plan:plan.id,item:'1'});
+  if (!startPlans) {
+    await compare(['plan','start','--plan',plan.id],'plans',{action:'start',plan:plan.id},'start_plans');
+    for (const p of [plan,other]) await store.work.plans.start(p.id,[p.items[0]!.id]);
+  } else {
+    await compare(['plan','start','--plan',plan.id],'plans',{action:'start',plan:other.id});
+  }
+  await compare(['plan','pause','--plan',plan.id],'plans',{action:'pause',plan:other.id});
+  if (startPlans) await compare(['plan','resume','--plan',plan.id],'plans',{action:'resume',plan:other.id});
+  else {
+    await compare(['plan','resume','--plan',plan.id],'plans',{action:'resume',plan:plan.id},'start_plans');
+    for (const p of [plan,other]) await store.work.plans.control(p.id,'resume');
+  }
+  const [one,two] = await Promise.all([plan,other].map(async p=>(await store.work.plans.get(p.id)).items[0]!.workItemId!));
+  for (const r of [a,b]) await r.turn('maker',question);
+  await compare(['work','show','--item',one!],'work',{action:'show',item:one});
+  await compare(['work','note','--item',one!,'--text','Draft'],'work',{action:'note',item:two,text:'Draft'});
+  await refused(['work','ask-again','--item',one!],'work',{action:'ask-again',item:one});
+  await refused(['work','guide','--item',one!,'--text','Draft'],'work',{action:'guide',item:one,text:'Draft'});
+  await compare(['work','answer','--item',one!,'--text','Saturday'],'work',{action:'answer',item:two,text:'Saturday'});
+  for (const r of [a,b]) await r.turn('maker',question);
+  await compare(['plan','answer','--plan',plan.id,'--text','Saturday'],'plans',{action:'answer',plan:other.id,text:'Saturday'});
+  for (const r of [a,b]) await r.turn('maker',ready);
+  for (const r of [a,b]) await r.turn('reviewer',approve);
+  await compare(['work','accept','--item',one!],'work',{action:'accept',item:acceptWork ? two : one},acceptWork ? undefined : 'accept_work');
+  if (!acceptWork) await compare(['work','send-back','--item',one!,'--text','Revise'],'work',{action:'send-back',item:two,text:'Revise'});
+  else await refused(['work','send-back','--item',one!,'--text','Revise'],'work',{action:'send-back',item:one,text:'Revise'});
+  const start = ['work','start','--room',a.id,'--maker','maker','--reviewer','reviewer','--brief',await file('Draft')];
+  await compare(start,'work',{action:'start',room:a.id,maker:'maker',reviewer:'reviewer',brief:'Draft'},startPlans ? undefined : 'start_plans');
+  const goal = 'Write a note';
+  const proposed = await compare(['work','plan','--room',a.id,'--goal',await file(goal),'--planner','planner'],
+    'propose_plan',{room:b.id,goal,planner:'planner'});
+  const draft = String(proposed.id);
+  await refused(['work','plan','--plan',draft,'--text','Revise'],'plans',{action:'revise',plan:draft,text:'Revise'});
+  const removable = await store.work.plans.create(a.id,{title:'Extra',items:[]});
+  const second = await store.work.plans.create(b.id,{title:'Extra',items:[]});
+  await compare(['plan','stop','--plan',removable.id],'plans',{action:'stop',plan:second.id});
+  const aWork = await store.work.create(a.id,a.spec('Extra')), bWork = await store.work.create(b.id,b.spec('Extra'));
+  await compare(['work','stop','--item',aWork.id],'work',{action:'stop',item:bWork.id});
+  await client.close();
+});
+
+it('uses legacy recommendations, free text and an owner-only missed step with the SDK',async()=>{
+  const r = await room(), {id:item} = await store.work.create(r.id,r.spec('Map'));
+  await assistant([r.id]);
+  const {client,call} = await chatClient(workspaces,owner,{rooms:[r.id]});
+  const wait = async()=>{
+    const shown = (await run(['inbox','--assistant'],'assistant')).json.waiting[0];
+    const exits = JSON.parse(JSON.stringify(shown.exits).replaceAll(new URL(shown.link).origin,workspaces.auth.origin));
+    expect(await call('inbox')).toMatchObject({waiting:[{id:shown.id,needs:shown.needs,exits}]});
+    return shown.id;
+  };
+  await r.turn('maker',{...question,question:'I recommend the park.',briefing:{...briefing,decision:'I recommend the park.'}});
+  await call('work',{action:'answer',item,wait:await wait(),choose:1});
+  const again = await r.claim('maker');
+  expect(again.task?.work?.carry).toContain('I recommend the park.');
+  await r.finish('maker',again,question);
+  const current = await wait();
+  expect(await call('work',{action:'answer',item,wait:current,choose:1},true)).toMatchObject({error:'ready_answer_not_found'});
+  await call('work',{action:'answer',item,wait:current,text:'Saturday'});
+  const w = await r.claim('maker');
+  await new StepApprovals(runners).request(r.agents.maker!.runner,w.lease.runId,{fencingToken:w.lease.fencingToken,
+    requestKey:randomUUID(),title:'Private step',detail:'Private detail',options:[{optionId:'yes',name:'Allow',kind:'allow_once'}]});
+  expect(JSON.stringify(await call('inbox'))).not.toMatch(/Private step|Private detail|allow_once/);
+  await r.finish('maker',w,{type:'blocked',reason:'Missing map.',needed:'Send a map.',briefing});
+  const missed = await wait();
+  for (const choice of [{text:'Allow'},{choose:1}]) await call('work',{action:'answer',item,wait:missed,...choice},true);
+  expect(await wait()).toBe(missed);
+  await client.close();
 });

@@ -58,7 +58,7 @@ it('integrates each accepted item before the next starts, and adds the items the
   expect(view.items.map(i => i.status)).toEqual(['accepted', 'selected']);
   expect(view.leadItems).toHaveLength(1);
   const w = (await claim(l.executionTarget))!;
-  expect(w.task?.work).toMatchObject({stage: 'lead', role: 'lead', lead: {reason: 'accepted', integration: 'Add every booking to the shared calendar.', itemTitle: 'Book the park'}});
+  expect(w.task?.work).toMatchObject({stage: 'lead', role: 'lead', lead: {reason: 'accepted', integration: 'Add every booking to the shared calendar.', itemTitle: 'NEI-1 Book the park'}});
   expect(w.task?.work?.brief).toContain('The poster has no date.');
   expect(w.task?.work?.allowedResults).toContain('lead');
   await turn(w, lead({items: [{key: 'date', title: 'Date the poster', brief: 'Add the date to the poster.', acceptance: ['The poster shows the date'], maker: 'organiser', reviewers: ['checker'], dependsOn: [view.items[0]!.id]}]}));
@@ -78,7 +78,7 @@ it('lets the lead settle an item out of rounds once, and gives it to the owner t
   const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await work(itemId)).toMatchObject({state: 'waiting_for_agent', pending: {kind: 'with_lead'}});
   let w = (await claim(l.executionTarget))!;
-  expect(w.task?.work?.lead).toMatchObject({reason: 'out_of_rounds', itemTitle: 'Book the park'});
+  expect(w.task?.work?.lead).toMatchObject({reason: 'out_of_rounds', itemTitle: 'NEI-1 Book the park'});
   await turn(w, lead({guidance: 'Use Saturday the 12th; the city confirmed it.'}));
   w = (await claim(a.executionTarget))!;
   expect(w.task?.work).toMatchObject({stage: 'make', round: 2});
@@ -103,7 +103,7 @@ it('gives the item to the owner when the lead cannot settle it', async () => {
   await turn((await claim(l.executionTarget))!, lead());
   const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await work(itemId)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
-  expect(await said(room.id)).toContain('could not settle "Book the park"; the owner decides');
+  expect(await said(room.id)).toContain('could not settle NEI-1 "Book the park"; the owner decides');
 });
 
 it('pauses the plan with the lead\'s question and goes on with the owner\'s answer', async () => {
@@ -157,7 +157,7 @@ it('needs a connector that can lead, and hands a new lead only work accepted aft
   await store.work.plans.update(second.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(second.id, [second.items[1]!.id]);
   expect(await claim(l.executionTarget)).toBeNull();
-  expect((await claim(a.executionTarget))?.task?.work?.title).toBe('Recruit volunteers');
+  expect((await claim(a.executionTarget))?.task?.work?.title).toBe('NEI2-2 Recruit volunteers');
 });
 
 it('takes a lead when the plan is created', async () => {
@@ -179,7 +179,7 @@ it('keeps the settlement with the lead while it asks the owner, and settles with
   expect(await work(itemId)).toMatchObject({state: 'waiting_for_agent', pending: {kind: 'with_lead'}});
   await store.work.plans.answer(plan.id, 'Sunday');
   const w = (await claim(l.executionTarget))!;
-  expect(w.task?.work?.lead).toMatchObject({reason: 'owner_answered', itemTitle: 'Book the park'});
+  expect(w.task?.work?.lead).toMatchObject({reason: 'owner_answered', itemTitle: 'NEI-1 Book the park'});
   await turn(w, lead({guidance: 'Book Sunday the 13th.'}));
   expect((await claim(a.executionTarget))?.task?.work?.carry).toContain('Book Sunday the 13th.');
 });
@@ -250,7 +250,7 @@ it('pauses the plan when the lead cannot take a turn, and calls it again on resu
   expect(view.items[1]!.status).toBe('selected');
   await pool.query('UPDATE room_participants SET enabled=true WHERE id=$1', [coordinator.id]);
   await store.work.plans.control(plan.id, 'resume');
-  expect((await claim(l.executionTarget))?.task?.work?.lead).toMatchObject({reason: 'accepted', itemTitle: 'Book the park'});
+  expect((await claim(l.executionTarget))?.task?.work?.lead).toMatchObject({reason: 'accepted', itemTitle: 'NEI-1 Book the park'});
 });
 
 it('refuses an answer to an earlier question', async () => {

@@ -83,9 +83,18 @@ Released as 0.4.4 on 2026-12-25. See the [plan](specs/v0.4.4-plan.md) and the [c
 - Independent items of a plan run at the same time in one room.
 - Hermes agents named after their profiles, and agents that are connected but cannot reply shown as such.
 
+## v0.4.5 released: one place for decisions, and more ways in
+
+Released as 0.4.5 on 2026-12-30. See the [plan](specs/v0.4.5-plan.md), the [acceptance record](verification/v0.4.5-acceptance.md) with its open points, and the [changelog](../CHANGELOG.md).
+
+- One panel in the room and one Inbox, with ready answers and one code for each piece of work.
+- Grok Build in rooms, and an MCP server for assistants without a shell, such as Grok Bot.
+- Permission requests that can lapse and be asked again, and personal sign-in links that only the owner can open.
+- Milestones written to a room's Contitext project, templates edited without a release, and rooms set up from the command line.
+
 ## Direction after v0.4
 
-- **v0.4.5.** Simpler pages for rooms, work and the Inbox, previews published from the room, and an MCP server for assistants without a shell.
+- **v0.4.6.** Plans made by one agent and reviewed by another, a lead that keeps the work moving, one table for what a room may do by itself, and a notification when it needs the owner ([plan](specs/v0.4.6-plan.md)).
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 

@@ -142,7 +142,7 @@ it('negotiates advice and sends only text or a safe failure code without invokin
   };
   const client=new RunnerClient(config,executor,fetcher);
   await client.register();
-  await client.once();
-  await client.once();
+  await client.adviseOnce();
+  await client.adviseOnce();
   expect(replies).toEqual([{id,text:'Choose A'},{id,failure:{code:'agent_rate_limited'}}]);
 }));

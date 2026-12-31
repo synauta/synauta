@@ -4,7 +4,7 @@
 // The goal here is not software: a neighbourhood clean-up day.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
@@ -110,8 +110,8 @@ it('revises the proposal with the owner\'s note and keeps the items the owner ch
   const w = (await claim(a.executionTarget))!;
   expect(w.task?.work?.round).toBe(2);
   expect(w.task?.work?.carry).toContain('Add a thank-you event');
-  expect(w.task?.work?.planning?.items.filter(i => i.kept).map(i => i.title)).toEqual(['Book the park for 12 April', 'Borrow tools']);
-  const kept = w.task!.work!.planning!.items.find(i => i.title.startsWith('Book'))!.id;
+  expect(w.task?.work?.planning?.items.filter(i => i.kept).map(i => i.title)).toEqual(['NEI-1 Book the park for 12 April', 'NEI-3 Borrow tools']);
+  const kept = w.task!.work!.planning!.items.find(i => i.title.includes('Book'))!.id;
   await turn(w, {type: 'proposal', summary: '', briefing: briefing('Added a thank-you event.'), items: [item('thanks', 'Thank-you picnic', {dependsOn: [kept]})]} as never);
   view = await store.work.plans.get(plan.id);
   expect(view.items.map(i => i.spec.title)).toEqual(['Book the park for 12 April', 'Borrow tools', 'Thank-you picnic']);
@@ -147,9 +147,9 @@ it('starts items when their dependencies are accepted, and a stopped item holds 
   view = await store.work.plans.get(plan.id);
   expect(view.state).toBe('running');
   expect(view.items.map(i => i.status)).toEqual(['stopped', 'blocked', 'queued', 'blocked']);
-  expect(view.items[3]!.blockedBy).toBe('"Recruit volunteers" is blocked');
+  expect(view.items[3]!.blockedBy).toBe('NEI-2 "Recruit volunteers" is blocked');
   expect(view.briefing).toMatchObject({reason: 'plan_status'});
-  expect(view.briefing!.problems).toContain('"Recruit volunteers", "Print posters"');
+  expect(view.briefing!.problems).toContain('NEI-2 "Recruit volunteers", NEI-4 "Print posters"');
   // The Inbox shows the plan, since items wait for the owner's decision.
   expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([plan.id]);
   // When the tools are accepted nothing else can run: the plan pauses for the owner.
@@ -181,7 +181,7 @@ it('lets a maker split its plan item, and the owner approves the split at the ga
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const w = (await claim(a.executionTarget))!;
   // The owner follows a plan item by its number and step, in the turn's title and in the item.
-  expect(w.task?.title).toBe('#1 · make 1 · Organise the day');
+  expect(w.task?.title).toBe('NEI-1 · make 1 · Organise the day');
   expect((await store.work.get((await store.work.plans.get(plan.id)).items[0]!.workItemId!)).item.planPosition).toBe(1);
   // A maker of a plan item may split it.
   expect(w.task?.work?.allowedResults).toEqual(['ready_for_review', 'blocked', 'question', 'split']);
@@ -278,7 +278,7 @@ it('keeps a kept item\'s prerequisite through a revision: replaced by the same k
   // Starting the volunteers alone does not run them before the new park.
   view = await store.work.plans.start(plan.id, [view.items[1]!.id]);
   expect(view.items[1]!.status).toBe('blocked');
-  expect(view.items[1]!.blockedBy).toBe('"Book the park for 12 April" is not selected');
+  expect(view.items[1]!.blockedBy).toBe('NEI-5 "Book the park for 12 April" is not selected');
 });
 
 it('runs a revised item and an edited item that depends on it in the default order', async () => {
@@ -722,17 +722,17 @@ async function partialSplit(milestone?: string) {
   return {view, accept, maker: a.executionTarget};
 }
 
-it('passes an unselected part and offers plan acceptance after the selected work completes', async () => {
+it('passes an unselected part and completes automatically after the selected work completes', async () => {
   const {view, accept} = await partialSplit();
   const next = await accept(view.items[1]!.workItemId!);
   expect(next.items[0]!.outcome).toBe('completed');
   expect(next.items[2]).toMatchObject({status: 'proposed', outcome: null, blockedBy: null});
   expect(next.items[3]!.status).toBe('queued');
   const done = await accept(next.items[3]!.workItemId!);
-  expect(done).toMatchObject({state: 'done', waitingFor: 'acceptance'});
-  expect(done.briefing?.done).toContain('Not selected: "Borrow tools"');
+  expect(done).toMatchObject({state: 'completed', waitingFor: null});
+  expect(done.briefing?.done).toContain('Not selected: NEI-4 "Borrow tools"');
   expect(done.briefing?.problems).not.toContain('Borrow tools');
-  expect(await store.work.plans.control(view.id, 'accept')).toMatchObject({state: 'completed', outcome: 'completed', waitingFor: null});
+  expect(done.outcome).toBe('completed');
 });
 
 it('restores a reselected part before starting the following item', async () => {
@@ -759,8 +759,8 @@ it('holds dependants for a blocked or stopped selected part and reports only tha
   const resumed = await store.work.plans.control(view.id, 'resume');
   const done = await accept(resumed.items[3]!.workItemId!);
   expect(done).toMatchObject({state: 'done', outcome: 'ended_unmet', waitingFor: null});
-  expect(done.briefing?.done).toContain('Not selected: "Borrow tools"');
-  expect(done.briefing?.problems).toContain('Ended unmet: "Book the park".');
+  expect(done.briefing?.done).toContain('Not selected: NEI-4 "Borrow tools"');
+  expect(done.briefing?.problems).toContain('Ended unmet: NEI-3 "Book the park".');
   await expect(store.work.plans.control(view.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
 });
 
@@ -770,4 +770,28 @@ it('reaches the original milestone when the selected parts are accepted', async 
   expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_milestone'}});
   expect(paused.items[3]!.status).toBe('selected');
   expect((await store.work.plans.control(view.id, 'resume')).items[3]!.status).toBe('queued');
+});
+
+it.each(['stop', 'accept'] as const)('completes once when the final revision ends with %s and no more work selected', async action => {
+  const {room, organiser, a, b} = await setup();
+  await pool.query("UPDATE rooms SET contitext_project='example/demo',contitext_connection=gen_random_uuid(),record_milestones=true WHERE id=$1", [room.id]);
+  onTestFinished(async () => { await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1', [room.id]); });
+  const handoffs = async () => (await pool.query("SELECT payload FROM contitext_outbox WHERE room_id=$1 AND kind='handoff'", [room.id])).rows;
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park.', planner: {participantId: organiser.id}});
+  const propose = async (key: string, title: string) => turn((await claim(a.executionTarget))!, {
+    type: 'proposal', summary: title, briefing: briefing(title), items: [item(key, title)],
+  } as TurnResultInput);
+  await propose('tools', 'Borrow tools');
+  const proposal = await store.work.plans.get(plan.id);
+  const started = await store.work.plans.start(plan.id, [proposal.items[0]!.id]);
+  await toReady(a.executionTarget, b.executionTarget);
+  const revision = await store.work.plans.revise(plan.id, 'Consider another activity.');
+  await store.work.decide(started.items[0]!.workItemId!, 'accept', '');
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
+  await propose('thanks', 'Thank volunteers');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'running', planningWait: revision.planningItemId});
+  expect(await handoffs()).toHaveLength(0);
+  await store.work.decide(revision.planningItemId!, action, '');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'completed', waitingFor: null, decision: null});
+  expect(await handoffs()).toMatchObject([{payload: {target: {kind: 'plan', id: plan.id}}}]);
 });

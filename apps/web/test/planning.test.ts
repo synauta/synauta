@@ -4,18 +4,19 @@ import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
-import { WorkInboxItem, PlanInboxItem, ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
+import { ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
+import { itemCard, planCard } from './inbox-card.js';
 
 const now = new Date().toISOString();
 const spec = (title: string) => ({title, brief: `${title} for the clean-up day.`, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
-const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, blockedBy: null, replacedBy: [], ...extra});
+const entry = (id: string, position: number, extra: object = {}) => ({id, code: `WEB-${position}`, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, blockedBy: null, replacedBy: [], ...extra});
 const plan = {id: 'p1', roomId: 'r1', title: 'Clean-up day', goal: 'A clean park.', state: 'running', pending: null, plannerId: 'm', planningItemId: 'w0',
   briefing: {done: 'Accepted: "Step 1".', problems: 'Blocked: "Step 3".', decision: 'Decide.', next: 'Next: "Step 2".', source: 'system', participantId: null, language: 'en', fallback: false, reason: 'plan_status', createdAt: now},
   items: [entry('a', 1, {status: 'stopped', workItemId: 'w1'}), entry('b', 2, {dependsOn: ['c'], independent: true}), entry('c', 3, {status: 'blocked', dependsOn: ['a'], blockedBy: '"Step 1" ended as stopped'})],
   totals: {turns: 7, seconds: 5400, costUsd: 1.25, estimatedUsd: 0.25, meteredUsd: 0.25, unpricedRuns: 2}, limits: {seconds: 86400, costUsd: null}, waitingFor: 'blocked', createdAt: now, updatedAt: now, leadItems: [], checksNotRequired: [], decision: null} as unknown as WorkPlan;
 
-it('shows dependencies by position, totals, and why a plan needs the owner', () => {
-  expect(dependencies(plan, plan.items[1]!)).toBe(' · depends on 3');
+it('shows dependencies by code, totals, and why a plan needs the owner', () => {
+  expect(dependencies(plan, plan.items[1]!)).toBe(' · depends on WEB-3');
   expect(dependencies(plan, plan.items[0]!)).toBe('');
   // P5: time against the plan's allowance, reported cost with estimates for metered agents, and runs of unknown cost.
   expect(planTotals(plan)).toBe('7 turns, 1.5 h of 24.0 h, $1.25 (incl. $0.25 estimated), 2 runs without a known cost');
@@ -28,7 +29,7 @@ it('shows dependencies by position, totals, and why a plan needs the owner', () 
 });
 
 it('lists a plan with blocked items in the Inbox, with its briefing first', () => {
-  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan}));
+  const html = renderToStaticMarkup(planCard(plan));
   expect(html).toContain('Items blocked');
   expect(html.indexOf('Blocked: &quot;Step 3&quot;.')).toBeGreaterThan(0);
 });
@@ -51,21 +52,21 @@ it('answers the planning item in the Inbox, including selecting fewer items with
       ['Start all 2 items', 'Start selected', 'Accept the proposal', 'Ask for a revision', 'Stop work item'].map((label, i) =>
         ({label, action: ['start_all', 'start_selected', 'accept', 'send_back', 'stop'][i], leadsTo: 'Review'}))},
     updatedAt: now, reviewerIds: [], criteria: [], outputs: []} as unknown as WorkItem;
-  const html = renderToStaticMarkup(createElement(WorkInboxItem, {item, initialPlan: proposal, openWork: () => {}, openPlan: () => {}}));
-  expect(html).toContain('Ask advisor');
+  const html = renderToStaticMarkup(itemCard(item, [proposal]));
+  expect(html).toContain('Ask an advisor');
   expect(html).toContain('Start all 2 items');
   expect(html).toContain('Ask for a revision');
   expect(html).toContain('Open plan');
-  expect(html).toMatch(/Select an item first.*Start selected.*More actions.*Accept the proposal.*Write a note first.*Stop work item/);
+  expect(html).toMatch(/Select an item first.*Start selected.*Accept the proposal.*Write a note first.*Stop work item/);
   expect(html.indexOf('Step 1')).toBeGreaterThan(0);
 });
 
 it('offers to run an ended item again right in the Inbox, as a button', () => {
   const paused = {...plan, state: 'paused', waitingFor: 'blocked', pending: '"Step 1" ended as stopped.', items: [entry('a', 1, {status: 'stopped', workItemId: 'w1'}), entry('b', 2, {status: 'selected'})]} as unknown as WorkPlan;
-  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: paused, openPlan: () => {}}));
-  expect(html).toMatch(/<button class="primary"[^>]*>Run #1 again…<\/button>/);
-  expect(html).not.toContain('Run #2 again');
-  expect(html).toMatch(/<button class="small-button"[^>]*>Open plan<\/button>/);
+  const html = renderToStaticMarkup(planCard(paused));
+  expect(html).toMatch(/<button class="primary"[^>]*>Run WEB-1 again…<\/button>/);
+  expect(html).not.toContain('Run WEB-2 again');
+  expect(html).toMatch(/<button type="button" class="text-button"[^>]*>Open plan<\/button>/);
 });
 
 it('lets the owner consult an advisor and enter a revision before a milestone choice in Inbox', () => {
@@ -75,6 +76,6 @@ it('lets the owner consult an advisor and enter a revision before a milestone ch
       {action: 'revise', label: 'Ask for changes', leadsTo: 'Planner revises'},
       {action: 'stop', label: 'Stop plan', leadsTo: 'No further items'},
     ]}} as WorkPlan;
-  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: milestone}));
-  expect(html).toMatch(/Ask advisor.*Changes for the planner.*Continue the plan.*Ask for changes.*More actions.*Stop plan/);
+  const html = renderToStaticMarkup(planCard(milestone));
+  expect(html).toMatch(/Changes for the planner.*Continue the plan.*Ask for changes.*Stop plan.*Ask an advisor/);
 });

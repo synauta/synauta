@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 import { CliError, errorAnswer, EXIT, printed, serverError, usage } from './answer.js';
-import { Loop } from './loop.js';
+import { isRoomCommand, roomMode, Rooms } from './rooms.js';
 
 const help = `Synauta room and runner commands
 
@@ -30,7 +30,7 @@ const help = `Synauta room and runner commands
   plan remove --plan ID --item N
   plan start --plan ID [--items 1,2]   start all items, or only these
   plan pause|resume|stop|accept --plan ID
-  plan answer --plan ID --text TEXT   answer the question the plan asks
+  plan answer --plan ID --text TEXT | --choose N --wait ID   answer the question the plan asks
   plan rerun --plan ID --item N [--maker HANDLE] [--reviewer HANDLE]   run a stopped or failed item again
   plan extend --plan ID [--hours N] [--cost USD]   N more hours (default 1), or a new cost limit
   work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--acceptance FILE] [--plan-first] [--finish TEXT [--finish-repository REPOSITORY]] [--turn-hours HOURS]
@@ -38,15 +38,19 @@ const help = `Synauta room and runner commands
   work list [--room ROOM] [--page N] [--full]
   work note --item ID --text TEXT
   work accept|send-back|answer --item ID [--text TEXT]
-  work accept --item ID --waive-checks --text WHY --wait ID   accept although required checks block; only with your own sign-in
+  work answer --item ID --choose N --wait ID   send answer N of the question, with the text that is shown for it
+  work send-back --item ID --choose N --wait ID
+  work accept --item ID --waive-checks (--text WHY | --choose N) --wait ID   accept although required checks block; only with your own sign-in
   work stop --item ID
   work extend --item ID [--rounds N] [--turns N] [--hours N] [--cost USD]   raise the limits by N; without options by a usual amount
   work extend-turn --item ID --minutes N   give the running turn more time, without stopping it
   work guide --item ID --text TEXT   add guidance to the running turn; the agent receives it while it works
+  work ask-again --item ID [--text TEXT]   have the agent ask again for a step nobody answered; this does not allow it
+  work refuse-step --item ID [--text TEXT]   do not allow that step; only with your own sign-in
   work signed-in|decline-sign-in|renew-sign-in --item ID   answer an agent's sign-in request
   connect URL [--approvals synauta|terminal] [--foreground]   connect or reconnect this computer; approve it in your browser
   acp connect --config FILE
-  acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
+  acp check --config FILE [--reply]   --reply tests work and read-only advice (up to two replies per agent)
   acp setup --resume DIRECTORY [--foreground]
   acp approvals synauta|terminal --config FILE
   acp start
@@ -64,9 +68,16 @@ const help = `Synauta room and runner commands
   model list
   agent add --name NAME --runner ID
   room list
-  room create --title TITLE [--mode collaborative|human-led]
+  room create --title TITLE [--mode collaborative|human-led] [ROOM OPTIONS]   an assistant needs the permission Create rooms, and a template
+  room show --room ROOM   its mode, template, project, repository and agents
+  room set --room ROOM [ROOM OPTIONS]   change them; only with your own sign-in. A template replaces the room's rules; agents left out of --agents are turned off
+  room options   the agents and repositories a room can have
+  template list   the templates a room can start from
+  contitext project list   the Contitext projects a room can have
+  contitext save --room ROOM --message N --kind decision|question   save message N to the room's project, once
   room mode --room ID --mode collaborative|human-led   collaborative rooms let agents hand work to each other and run work items
   participant list --room ID
+  participant add --room ROOM --agent NAME   add an agent by its name; only with your own sign-in
   participant add --room ID --model ID --handle HANDLE --name NAME [--position N]
   say --room ID --text TEXT [--request-id KEY] [--no-wait]
   file list --room ROOM [--before SEQ]   the files in a room's messages, newest first
@@ -82,13 +93,17 @@ command that uses a server uses the assistant's sign-in instead, and never yours
 sign-in here, they use the assistant's. Otherwise configure
 SYNAUTA_URL (default http://127.0.0.1:18790) and SYNAUTA_OWNER_TOKEN_FILE
 (default .local/secrets/owner-token); setting either uses the owner key.
-ROOM is a room ID or its exact title. N in --item N is the item's number in the plan.
+ROOM is a room ID, its code or its exact title. A code works wherever an ID does: --room WEB, --plan WEB-P2,
+--item WEB-23. N in --item N is the item's code, or its number in the plan.
+ROOM OPTIONS: --template NAME|none --project OWNER/NAME|none --repository NAME|none --agents NAME,NAME|none; an id works for each name
 ITEM OPTIONS: --title TITLE --brief FILE --acceptance FILE (one criterion per line) --maker HANDLE
 --reviewer HANDLE --after 1,2|none --independent yes|no --selected yes|no --milestone TEXT|none
 --finish TEXT|none --finish-repository REPOSITORY|none --plan-first --turn-hours HOURS
-inbox, watch, plan and work answer in short JSON with "link", the page in Synauta, and "next", the commands
+inbox, watch, plan, work, file, template, contitext, room create, show, set and options, and participant add --agent
+answer in short JSON with "link", the page in Synauta, and "next", the commands
 that make sense now. A command from "next" can have --wait ID: it does nothing if that wait has changed.
-Their errors are JSON on stderr: "error", "message" and, when an assistant lacks one, "permission".
+Their errors are JSON on stderr: "error", "message", when an assistant lacks one "permission", and for a name that
+does not fit "choices".
 Exit codes: 0 done; 1 other failure; 2 wrong command or value; 3 watch reached its time limit; 4 not signed in;
 5 not allowed for this sign-in; 6 not found; 7 not possible now or changed meanwhile; 8 server not reachable or busy.
 Remote URLs require HTTPS. Output is JSON except export, which writes Markdown to stdout.
@@ -97,13 +112,15 @@ Persist the request key shown on stderr to safely retry a message after a lost r
 
 /** Commands that answer in short JSON; see answer.ts. */
 const LOOP = ['inbox', 'watch', 'plan', 'work', 'file'];
+const shortAnswer = (words: readonly string[], byAgentName: boolean) => LOOP.includes(words[0] ?? '') || isRoomCommand(words, byAgentName);
 async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, assistant: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
     config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, 'finish-repository': {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'},
     id: {type: 'string'}, choose: {type: 'string'}, page: {type: 'string'}, seen: {type: 'string'}, wait: {type: 'string'}, full: {type: 'boolean'}, asks: {type: 'string'}, items: {type: 'string'}, acceptance: {type: 'string'},
-    independent: {type: 'string'}, selected: {type: 'string'}, milestone: {type: 'string'}, hours: {type: 'string'}, cost: {type: 'string'}, rounds: {type: 'string'}, turns: {type: 'string'}, 'waive-checks': {type: 'boolean'}, before: {type: 'string'}, out: {type: 'string'}
+    independent: {type: 'string'}, selected: {type: 'string'}, milestone: {type: 'string'}, hours: {type: 'string'}, cost: {type: 'string'}, rounds: {type: 'string'}, turns: {type: 'string'}, 'waive-checks': {type: 'boolean'}, before: {type: 'string'}, out: {type: 'string'},
+    template: {type: 'string'}, project: {type: 'string'}, repository: {type: 'string'}, agents: {type: 'string'}, agent: {type: 'string'}, message: {type: 'string'}, kind: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -191,8 +208,8 @@ async function main() {
     return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
-  const loop = LOOP.includes(positionals[0]!);
-  if (loop && positionals.length > 2) throw usage('Too many words. Put texts with spaces in quotes.');
+  const loop = shortAnswer(positionals, values.agent !== undefined);
+  if (loop && positionals.length > (positionals[0] === 'contitext' && positionals[1] === 'project' ? 3 : 2)) throw usage('Too many words. Put texts with spaces in quotes.');
   if(!loop&&(values.check || values.server || values.config || values.resume || values.foreground || values.approvals))throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
   // A browser-approved sign-in (synauta login) unless the owner key is configured explicitly.
   const {savedLogin} = await import('./login.js');
@@ -219,7 +236,7 @@ async function main() {
   });
   if (loop) {
     const lost = () => new CliError('The server could not be reached. If this command changes something, look at the current state before you run it again.', EXIT.unreachable, 'unreachable');
-    const answers = new Loop(async (path, body, options = {}) => {
+    const answers = new Rooms(async (path, body, options = {}) => {
       let response: Response, payload: unknown;
       try { response = await send(path, options.method ?? (body === undefined ? 'GET' : 'POST'), body, undefined, options.timeout); } catch { throw lost(); }
       if (options.bytes && response.ok) try { return Buffer.from(await response.arrayBuffer()); } catch { throw lost(); }
@@ -230,11 +247,14 @@ async function main() {
       }
       if (response.ok) return payload;
       if (response.status === 401 && saved) throw revoked();
-      if (response.status === 404 && payload === null) throw new CliError('This server does not support this command yet (it needs Synauta 0.4.4).', EXIT.failed, 'server_too_old');
+      if (response.status === 404 && payload === null) throw new CliError(`This server does not support this command yet (it needs Synauta ${LOOP.includes(positionals[0]!) ? '0.4.4' : '0.4.5'}).`, EXIT.failed, 'server_too_old');
       throw serverError(response.status, payload);
-    }, url.origin, values, token.startsWith('syn_a_'), assistantFlag);
+    }, url.origin, values, token.startsWith('syn_a_'), assistantFlag, {
+      command: (await import('@synauta/runner')).commandName(),
+      read: path => readFile(path, 'utf8'), save: (path, data) => writeFile(path, data, {flag: 'wx'}),
+    });
     try {
-      const {answer, exit, full} = await answers.main(positionals[0]!, positionals[1] ?? '');
+      const {answer, exit, full} = await answers.main(positionals[0]!, positionals.slice(1).join(' '));
       console.info(full ? JSON.stringify(answer, null, 2) : printed(answer));
       if (exit) process.exitCode = exit;
     } catch (error) {
@@ -287,7 +307,6 @@ async function main() {
     case 'model list': result = await request('/v1/models'); break;
     case 'agent add': result = await request('/v1/models', {name: required('name'), executionTarget: 'runner:' + id('runner')}); break;
     case 'room list': result = await request('/v1/rooms'); break;
-    case 'room create': result = await request('/v1/rooms', {title: required('title'), ...(values.mode === undefined ? {} : {mode: roomMode(values.mode)})}); break;
     case 'room mode': result = await request(`/v1/rooms/${id('room')}`, {mode: roomMode(required('mode'))}, undefined, false, 'PATCH'); break;
     case 'participant list': result = await request(`/v1/rooms/${id('room')}/participants`); break;
     case 'participant add': result = await request(`/v1/rooms/${id('room')}/participants`, {modelId: id('model'), handle: required('handle'), displayName: required('name'), position: Number(values.position ?? 0)}); break;
@@ -318,7 +337,7 @@ catch (error) {
   // Filesystem errors can contain personal paths; schema errors may quote private input.
   // A system error code (such as ENOENT) names the failure without the path.
   const code = error instanceof Error && 'code' in error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code) ? ` (${error.code})` : '';
-  if (LOOP.includes(process.argv[2] ?? '')) {
+  if (shortAnswer(process.argv.slice(2), process.argv.some(a => a === '--agent' || a.startsWith('--agent=')))) {
     const wrong = error instanceof Error && 'code' in error && String(error.code).startsWith('ERR_PARSE_ARGS') ? usage(`${error.message.split('. ')[0]}. See --help.`) : null;
     const known = wrong ?? (error instanceof CliError ? error : new CliError(`Something unexpected went wrong${code}. Try again; if it stays, open the page in Synauta.`));
     console.error(errorAnswer(known)); process.exitCode = known.exit;
@@ -333,10 +352,4 @@ function assistantName(value = 'Assistant') {
   const name = value.trim();
   if (!name || name.length > 80 || /\p{C}/u.test(name)) throw new Error('--name must be 1 to 80 characters on one line');
   return name;
-}
-/** The CLI's words for a room mode, as the web shows them. */
-export function roomMode(value: string): 'collaborative' | 'human_only' {
-  if (value === 'collaborative') return 'collaborative';
-  if (['human-led', 'human_only', 'human-only'].includes(value)) return 'human_only';
-  throw new Error('--mode must be collaborative or human-led');
 }

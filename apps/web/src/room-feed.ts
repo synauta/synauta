@@ -61,12 +61,12 @@ export function roomFeed<T>(roomId: string, handlers: {
       // renews the sign-in, then reconnect promptly instead of waiting for the stall check.
       if (current.readyState === EventSource.CLOSED) {
         const delay = Math.min(10000, 1000 * 2 ** failures++);
-        void catchUp().finally(() => window.setTimeout(() => { if (!closed && source === current) connect(); }, delay));
+        void catchUp().finally(() => window.setTimeout(() => { if (!closed && source === current && document.visibilityState === 'visible') connect(); }, delay));
       } else void catchUp();
     };
   };
   const catchUp = async () => {
-    if (closed || polling) return;
+    if (closed || polling || document.visibilityState === 'hidden') return;
     polling = true;
     try {
       // Bound each pass; a later pass resumes from the last received sequence.

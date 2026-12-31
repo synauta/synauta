@@ -10,7 +10,10 @@ const help = `Synauta — shared rooms for people and their independent agents
 Usage:
   synauta connect URL   (connect or reconnect this computer)
   synauta login URL | logout
-  synauta room list | participant list --room ID   (your rooms and who is in them)
+  synauta room list | create | show | set | options   (your rooms, and what a new one can have)
+  synauta participant list --room ID | add --room ROOM --agent NAME
+  synauta template list
+  synauta contitext project list | save   (projects for a room, and saving a message to its project)
   synauta inbox   (what needs you, with the command for each way out)
   synauta file   (list the files of a room, or save one)
   synauta work plan | show | start | list | note | accept | send-back | answer | stop [options]
@@ -37,7 +40,7 @@ if (args.length === 0 || command === '--help' || command === '-h')
 else if (command === '--version' && args.length === 1) console.log(version);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
-else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'plan' || command === 'inbox' || command === 'file' || command === 'watch' || command === 'assistant' || command === 'room' || command === 'participant' || command === 'version' || command === 'upgrade') {
+else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'plan' || command === 'inbox' || command === 'file' || command === 'watch' || command === 'assistant' || command === 'room' || command === 'participant' || command === 'template' || command === 'contitext' || command === 'version' || command === 'upgrade') {
   if (!supportsNodeVersion(process.versions.node)) {
     console.error(
       `synauta: runner and room commands require ${supportedNodeDescription}. Detected ${process.version}.`,

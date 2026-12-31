@@ -4,10 +4,16 @@
 // offline waiting, leases, cancellation and accounting are the task pipeline's.
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
+import { signInFallbackProblem } from '@synauta/contracts';
+import {itemTransition, recordDecision} from './milestones.js';
+import { currentLink, expiredSignIn, forgetLink, keepLink } from './personal-links.js';
 import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
-import { GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import type { WorkDecision } from '@synauta/contracts';
+import { readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { cleanProjectText, enqueueSuggestion } from './contitext-outbox.js';
+import type { PreparedContext } from './context.js';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -16,18 +22,26 @@ import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './tu
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
-import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
+import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, reviewedChecks, unevaluated, type AcceptedWork, type GateOptions, type ReportedTurn, type ReviewedCheck } from './external-checks.js';
 import type { RoomStore } from './store.js';
-import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
+import { closeSteps, itemSteps, stepsForAgent, turnSteps } from './step-records.js';
+import { taskWorkItemSql, parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { checkDecision, identifyDecision, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
+import { acceptsWork, checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, waiverHistory, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
-import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
+import { askedOf } from './ready-answers.js';
+import { builtInLanguage, agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
 /** A result as a connector can read it: recovery fields and integrations each reach only connectors that negotiated them. */
 const integrations = (features: string[], result: TurnResultInput): TurnResultInput => {
-  const recovered = features.includes('finish-recovery') ? result : withoutFinishRecovery(TurnResult.parse(result));
+  if (!features.includes('contitext-recording') && result.suggestion) {
+    result = {...result};
+    delete result.suggestion;
+  }
+  if (!features.includes('ready-answers')) result = withoutAnswers(result);
+  const known = features.includes('check-applicability') ? result : withoutApplicability(TurnResult.parse(result));
+  const recovered = features.includes('finish-recovery') ? known : withoutFinishRecovery(TurnResult.parse(known));
   return features.includes('finish-integration') ? recovered : withoutIntegration(TurnResult.parse(recovered));
 };
 type Attempt = z.infer<typeof FinishAttempt>;
@@ -45,9 +59,12 @@ const clip = (text: string, n: number) => text.length > n ? `${text.slice(0, n -
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
 const targetText = (t: FinishTargetInput) => `${t.repository}, branch ${t.branch}`;
 /** The finish turn's instruction about its target (Q2): where to integrate, what, and never into a protected branch. */
-function finishTargetLine({target, sources, requiredChecks}: FinishSpec) {
+function finishTargetLine(spec: FinishSpec) {
+  const {target, sources, requiredChecks} = spec, done = onTarget(spec), lost = spec.lost ? spec.integrated?.[0] : undefined;
   const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} at commit ${sources[0]!.revision}` : `one of the reviewed branches: ${sources.map(x => `${x.branch} at commit ${x.revision}`).join(', ')}`;
-  return [`Finish target: ${targetText(target)}.`, `Integrate ${what} into ${target.branch} with your own tools. Never push to or merge into main.`,
+  return [`Finish target: ${targetText(target)}.`, done ? `The work is already merged: ${target.branch} got ${done.sourceRevision} as ${done.integratedRevision} in an earlier attempt. Read ${target.branch} first and confirm that it still holds that commit; if it does not, end with "blocked" and a "finishProblem" of kind "stale_target". Skip the merge step of the finish instruction and merge nothing again; do what is left. Never push to or merge into main.`
+    : lost ? `An earlier attempt merged ${lost.sourceRevision} as ${lost.integratedRevision}, but a later one reported that ${target.branch} no longer holds it. Read ${target.branch} first. If it holds that commit after all, report that integration with "reconciled": true. If it does not, merge nothing and end with "blocked" and a "finishProblem" of kind "stale_target". Never push to or merge into main.`
+    : `Integrate ${what} into ${target.branch} with your own tools. Never push to or merge into main.`,
     `End with ready_for_review: report in "integration" the target, the source branch and commit, the integrated commit on the target and the method; list the integrated commit in "outputs"; and unless it is the reviewed commit or has its tree, report on it in "externalChecks" every required check${requiredChecks.length ? ` (${requiredChecks.join(', ')})` : ''}.`].join(' ');
 }
 /**
@@ -67,6 +84,7 @@ type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] |
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
 type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
+type ItemDecision = z.infer<typeof WorkDecision>['decision'];
 // Only the current owner card carries the page, code or command.
 function historyResult(result: TurnResultInput | null) {
   if (result?.type !== 'sign_in') return result;
@@ -82,6 +100,8 @@ const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const PENDING_DETAIL_MAXIMUM = 4000;
 /** What an item waits for, with its detail cut to what the view allows: an agent's long reason must not break the work list. */
 const fitPending = (p: Pending): Pending => p.detail && p.detail.length > PENDING_DETAIL_MAXIMUM ? {...p, detail: p.detail.slice(0, PENDING_DETAIL_MAXIMUM - 1) + '…'} : p;
+/** The view has the ready answers on the decision card only. */
+const shownPending = ({ask: _ask, steps: _steps, answers: _answers, ...pending}: Pending) => { void _ask; void _steps; void _answers; return fitPending(pending); };
 const delegation = (room: Row) => RoomDelegation.parse(room.delegation ?? {});
 const delegates = (room: Row, item: Row, rule: DelegationRule) => {
   const settings = delegation(room);
@@ -91,6 +111,9 @@ const delegates = (room: Row, item: Row, rule: DelegationRule) => {
 // An earlier failed attempt cannot explain a later silent exit.
 const turnReportSql = `SELECT q.failure_report,q.failure_reported_at FROM runs q
   JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=w.task_id ORDER BY q.queue_seq DESC LIMIT 1`;
+const failedHoldSql = (item: string) => `SELECT e.run_id,m.name FROM work_turns failed JOIN task_attempts a ON a.task_id=failed.task_id
+  JOIN runs q ON q.chain_id=a.chain_id JOIN execution_allocations e ON e.run_id=q.id JOIN runners m ON m.id=e.runner_id
+  WHERE failed.work_item_id=${item} AND e.released_at IS NULL AND failed.state='failed'`;
 const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
 /**
@@ -102,6 +125,7 @@ export const DEFAULTABLE = `w.state='waiting_for_you' AND NOT w.paused AND r.sta
   AND NOT EXISTS (SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=w.id
     OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=w.id) OR p.id::text=w."references"->'lead'->>'planId'))
   AND (w.pending->>'kind'='approve_plan' OR (w.pending->>'kind'='turn_failed' AND w.next_turn->>'stage' IN ('plan','make','review','planning')
+    AND NOT EXISTS (${failedHoldSql('w.id')})
     AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.work_item_id=w.id AND e.type='default_taken' AND e.detail->>'decision'='answer')
     AND NOT EXISTS (SELECT 1 FROM work_turns t WHERE t.work_item_id=w.id AND t.created_at=(SELECT max(created_at) FROM work_turns WHERE work_item_id=w.id)
       AND (t.reason LIKE '%cancel%' OR t.reason LIKE '%governance%' OR t.reason LIKE '%stop%'))))`;
@@ -149,7 +173,7 @@ export class WorkStore {
 
   /** A work item row, locked for update by default. */
   async item(c: PoolClient, id: string, lock = true) {
-    const row = (await c.query<Row>(`SELECT * FROM work_items WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
+    const row = (await c.query<Row>(`SELECT *,work_code(room_id,ref) AS code FROM work_items WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
     return row;
   }
@@ -157,7 +181,7 @@ export class WorkStore {
   async event(c: PoolClient, item: Row, type: string, detail: object = {}, by: string | null = null) {
     await c.query('INSERT INTO work_events(work_item_id,type,detail,assistant) VALUES ($1,$2,$3,$4)', [item.id, type, JSON.stringify(detail), by]);
   }
-  private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>) {
+  private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>, reason = '', automatic = false) {
     // A briefing belongs to the stop it was made for: a state change without one clears it.
     let fields: Record<string, unknown> = input.state && input.briefing === undefined ? {...input, briefing: null} : input;
     if (input.pending) fields = {...fields, pending: fitPending(input.pending)};
@@ -167,12 +191,20 @@ export class WorkStore {
       await closeAdvice(c, item.decision_id, input.state, '', false);
       fields.decision_id = randomUUID();
     }
+    // Each time the item turns to the owner is a question of its own: "WEB-23 Q2".
+    if (input.state && ['waiting_for_you','ready_for_you'].includes(input.state)) {
+      fields.questions = Number(item.questions ?? 0) + 1;
+      fields.waiting_since = (await c.query('SELECT now() AS since')).rows[0].since;
+    } else if (input.state) fields.waiting_since = null;
     const entries = Object.entries(fields);
     if (!entries.length) return;
     // A sign-in request ends when the item stops waiting for it, however that happens (tool-sign-in).
     if ((item.pending as Pending | null)?.kind === 'sign_in' && input.pending !== undefined && (input.pending?.kind !== 'sign_in')) await this.endSignIn(c, item, 'cancelled');
     const json = new Set(['pending', 'next_turn', 'limits', 'briefing', 'criteria']);
     await c.query(`UPDATE work_items SET ${entries.map(([k], i) => `${k}=$${i + 2}`).join(',')},updated_at=now() WHERE id=$1`, [item.id, ...entries.map(([k, v]) => json.has(k) && v !== null ? JSON.stringify(v) : v)]);
+    if (input.state && input.state !== item.state) {
+      await itemTransition(c, {...item, briefing:input.briefing ?? item.briefing}, input.state, reason, automatic);
+    }
     Object.assign(item, fields);
     if (fields.state) await this.event(c, item, 'state', {state: fields.state, ...(fields.pending ? {pending: fields.pending} : {}), ...(fields.outcome ? {outcome: fields.outcome} : {})});
     // A plan moves on when one of its items ends.
@@ -190,6 +222,54 @@ export class WorkStore {
         WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=$1 UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [id])).rows[0]!;
     return {turns: Number(row.turns), seconds: Number(row.seconds), ...costColumns(row)};
   }
+  /** Review-only items deliver verdicts. A make-and-review item needs its own completed maker submission. */
+  private async submitted(db: Pool | PoolClient, item: Row) {
+    const review = item.playbook === 'review';
+    return (await db.query(`SELECT 1 FROM work_turns WHERE work_item_id=$1 AND state='done'
+      AND stage=$2 AND result->>'type'=$3 LIMIT 1`, [item.id, review ? 'review' : 'make', review ? 'verdict' : 'ready_for_review'])).rowCount === 1;
+  }
+
+  /** Only a hold on a resource this turn needs can ask the owner to intervene.
+   * Check capacity again: the last claim's reason can outlive the hold or a limit change. */
+  private async blockingHold(db: Pool | PoolClient, taskId: unknown, reason: string) {
+    if (assistant() || !['waiting_for_room', 'waiting_for_agent_claim', 'waiting_for_agent', 'agent_on_item',
+      'waiting_for_connector', 'waiting_for_repository', 'waiting_for_item', 'waiting_for_parallel_place'].includes(reason)) return;
+    const rows = (await db.query<Row & {hold_id: string; runId: string; computer: string; template_id: string}>(`SELECT e.id AS hold_id,e.runner_id=target.id AS same_connector,e.run_id AS "runId",machine.name AS computer,
+        e.room_id=r.id AS same_room, e.instance_id=p.template_id AS same_agent,
+        NOT ${parallelTaskSql('task.id')} AND (NOT e.parallel OR r.parallel_items=1) AS serial,
+        e.parallel, e.repository_binding_id=r.repository_binding_id AND NOT (e.shared_repository AND b.separate_copies) AS repository,
+        target.id,target.capacity_policy,target.capacity_advertisement,target.features,p.template_id,
+        EXISTS (SELECT 1 FROM task_attempts a WHERE a.chain_id=q.chain_id
+          AND ${taskWorkItemSql('a.task_id')}=${taskWorkItemSql('task.id')}) AS same_item
+      FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id
+      JOIN participant_templates t ON t.id=p.template_id JOIN runners target ON t.execution_target='runner:'||target.id::text
+      JOIN execution_allocations e ON e.owner_id=task.owner_id AND e.released_at IS NULL
+        AND (e.room_id=r.id OR e.runner_id=target.id OR e.repository_binding_id=r.repository_binding_id)
+      JOIN runners machine ON machine.id=e.runner_id JOIN runs q ON q.id=e.run_id
+      LEFT JOIN repository_bindings b ON b.id=r.repository_binding_id
+      WHERE task.id=$1 AND task.owner_id=$2 AND task.active AND r.status='active'
+        AND (q.status<>'running' OR q.lease_expires_at IS NULL OR q.lease_expires_at<=now())
+      ORDER BY e.created_at,e.id`, [taskId, this.store.ownerId])).rows;
+    const target = rows[0];
+    if (!target) return;
+    const blocker = (h: typeof rows[number], resource: string) => ({id: h.hold_id, runId: h.runId, computer: h.computer, resource});
+    for (const h of rows) {
+      if (reason === 'waiting_for_repository' && h.repository) return blocker(h, 'repository');
+      if (!h.same_room) continue;
+      if (h.serial || h.same_item || (reason === 'waiting_for_parallel_place' && h.parallel)) return blocker(h, 'room');
+      if (h.same_agent) return blocker(h, 'agent');
+    }
+    const capacity = await this.store.admission.capacityBlock(db, target, target.template_id);
+    for (const h of rows) {
+      if (capacity === 'waiting_for_agent' && h.same_agent) return blocker(h, 'agent');
+      if (capacity === 'waiting_for_connector' && h.same_connector) return blocker(h, 'connector');
+    }
+  }
+
+  private async failedHold(db: Pool | PoolClient, id: unknown) {
+    return (await db.query<{run_id: string; name: string}>(`${failedHoldSql('$1')} AND e.owner_id=$2 LIMIT 1`, [id, this.store.ownerId])).rows[0];
+  }
+
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
@@ -217,23 +297,50 @@ export class WorkStore {
     const finish = row.finish_target ? await this.finishOutcome(db as PoolClient, row) : null;
     const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
     const status = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
-    const {unresolved = 0, held = false, ...finishStatus} = status ?? {};
+    const {unresolved = 0, held = false, alreadyIntegrated = null, ...finishStatus} = status ?? {};
     const signIn = await this.signInView(db as PoolClient, row);
     const proposalCount = plan && (row.pending as Pending | null)?.kind === 'review_proposal'
       ? Number((await db.query(`SELECT count(*) FROM work_plan_items i JOIN work_plans p ON p.id=i.plan_id
           WHERE p.id=$1 AND p.state NOT IN ('paused','stopped') AND i.work_item_id IS NULL AND NOT i.selected
           AND i.replaced_by='[]'`, [plan.id])).rows[0]?.count) : 0;
-    const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
+    const missed = row.state === 'waiting_for_you' && (row.pending as Pending | null)?.kind !== 'approval_pending' ? (await itemSteps(db, row.id)).missed : [];
+    const submitted = Boolean(row.pending) && await this.submitted(db, row);
+    const finding = row.pending && (row.pending as Pending).kind === 'ready' && (await db.query<{description: string}>(`SELECT result->'findings'->0->>'description' AS description FROM (
+      SELECT DISTINCT ON (participant_id) result FROM work_turns
+      WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' AND result->>'type'='verdict'
+      ORDER BY participant_id,created_at DESC
+    ) latest WHERE result->'findings'->0 IS NOT NULL LIMIT 1`, [row.id, row.round])).rows[0]?.description;
+    const language = await this.language(db as PoolClient, row.room_id);
+    const executionHold = waitReason && !row.paused ? await this.blockingHold(db, open?.task_id, waitReason) : undefined;
+    const decision = withDefault(itemCard({submitted, title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       ...result?.type === 'question' ? {question: result.question} : {},
+      merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
-    return WorkItemView.parse({...actorOf(row), id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
+      readings: checks.blockingChecks, notMet: (criteria as {status: string}[]).some(k => k.status === 'not_met'),
+      ...typeof finding === 'string' ? {finding} : {},
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, blockers: checks.blockingChecks.map(v => v.name + ': ' + (v.blockingReason ?? v.status)), unresolved, held, signIn, proposalCount, missedSteps: missed.length}, language), byDefault?.action ?? null, byDefault?.at ?? null);
+    const briefing = row.briefing ? StoredBriefing.parse(row.briefing) : null;
+    if (decision && !assistant() && (row.pending as Pending | null)?.kind === 'turn_failed') {
+      const heldRun = await this.failedHold(db, row.id);
+      if (heldRun) {
+        const zh = builtInLanguage(language).lang === 'zh';
+        const explanation = zh
+          ? `运行 ${heldRun.run_id} 的结果未知。请先在 ${heldRun.name} 上确认工作已停止，再从“需要你处理”或“代理与连接”的运行详情解除占用。确认连接器正在运行后再重试。`
+          : `Run ${heldRun.run_id} has an unknown outcome. Check that work stopped on ${heldRun.name}, then resolve the hold in Needs you or Agents & connections → Run details. Check the connector is running before retrying.`;
+        if (briefing?.source === 'system') briefing.decision = explanation;
+        decision.recommendation = briefing?.source === 'system' ? null : explanation;
+        const retry = decision.options.find(o => o.action === 'answer');
+        if (retry) retry.leadsTo = zh ? '请先解除占用，否则无法重试。' : 'Retry is unavailable until you resolve the hold.';
+      }
+    }
+    const code = await this.code(db, row), asks = ['waiting_for_you','ready_for_you'].includes(String(row.state)) && Number(row.questions) > 0 && !String(row.ref).startsWith('P');
+    return WorkItemView.parse({...actorOf(row), code, questionCode: asks ? `${code} Q${row.questions}` : null, id: row.id, ...executionHold ? {waitReason: 'execution_hold', executionHold: {...executionHold, language}} : waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
-      integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      integration, finishStatus: status ? finishStatus : null, alreadyIntegrated, limits: row.limits, state: row.state, stage: row.stage ?? null,
+      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? shownPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id, row.waiting_since), ...checks, briefing,
       ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
-      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
+      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, missedSteps: missed.map(({participantId: _p, ...step}) => { void _p; return step; }), ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
@@ -327,6 +434,7 @@ export class WorkStore {
       case 'finish_no_source': state = 'blocked'; issues.push({kind: 'no_source', text: clip(pending.detail, 300)}); next = 'Send it back so the maker hands in the branch with its full commit.'; break;
       case 'question': state = 'blocked'; issues.push({kind: 'question', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer the agent\'s question; the finish continues with your answer.'; break;
       case 'sign_in': state = 'blocked'; issues.push({kind: 'question', text: clip(pending.detail, 300)}); next = 'Complete the sign-in on the item\'s card; the finish continues after you confirm.'; break;
+      case 'permission': state = 'blocked'; issues.push({kind: 'other', text: 'A step needed your permission and nobody answered in time, so it was not done.'}); next = 'Have the agent ask you again, or refuse the step, on the item\'s card.'; break;
       case 'blocked': {
         state = latest?.outcome === 'rejected' ? 'failed' : 'blocked';
         issues.push({kind: latest?.outcome === 'rejected' ? 'rejected' : 'other', text: clip(pending.detail.split('\n')[0] ?? '', 300)});
@@ -334,8 +442,10 @@ export class WorkStore {
       }
       default: state = 'blocked'; if (pending) issues.push({kind: 'other', text: clip(pending.detail, 300)}); next = pending ? 'Decide on the item\'s card.' : 'Waiting.';
     }
+    const alreadyIntegrated = await this.alreadyIntegrated(c, row);
     if (incomplete && !open) next = `The finish cannot complete as it stands, and a retry alone is refused: ${incomplete}. Send the work back to start a new round of making and review; or stop.`;
-    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts, unresolved: checkIssues.length + unresolved.length + (incomplete ? 1 : 0), held: Boolean(incomplete)};
+    if (alreadyIntegrated && state !== 'succeeded') next = clip(`${mergedNotice(alreadyIntegrated.target.branch, alreadyIntegrated.integratedRevision, 'en')} ${next}`, 500);
+    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts, alreadyIntegrated, unresolved: checkIssues.length + unresolved.length + (incomplete ? 1 : 0), held: Boolean(incomplete)};
   }
   /**
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
@@ -373,7 +483,7 @@ export class WorkStore {
   /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
   private async outputsAndChecks(c: PoolClient, row: Row) {
     const outputs = await this.outputs(c, row.id);
-    const {blocking, required: _required, requiredChecks: _checks, deliveredRevisions: _delivered, ...rest} = await this.externalChecks(c, row, outputs); void _required; void _checks; void _delivered;
+    const {blocking, settled: _settled, required: _required, requiredChecks: _checks, deliveredRevisions: _delivered, ...rest} = await this.externalChecks(c, row, outputs); void _settled; void _required; void _checks; void _delivered;
     return {outputs, ...rest, blockingChecks: blocking};
   }
   /**
@@ -406,13 +516,31 @@ export class WorkStore {
     const options: GateOptions = {notRequired: names.all, waivers: (item.check_waivers as GateOptions['waivers']) ?? []};
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions} = externalCheckViews([...rows.flatMap(r => {
+    options.accepted = await this.acceptedWork(c, id);
+    const {checks, hidden, hiddenCurrent, outputKeys, blocking, settled, required, requiredChecks, deliveredRevisions} = externalCheckViews([...rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
     }), ...prospective ? [prospective] : []], outputs, options);
     // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
-    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions,
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, settled, required, requiredChecks, deliveredRevisions,
       checksNotRequired: names.all, itemChecksNotRequired: names.own};
+  }
+
+  /**
+   * What each finish turn that reported a check its system does not run integrated, with the checks of that reviewed
+   * commit as stored when the work was accepted (check-applicability). The pin in force when the turn started decides,
+   * so a later acceptance changes nothing about an earlier finish.
+   */
+  private async acceptedWork(c: PoolClient, itemId: unknown): Promise<AcceptedWork[]> {
+    const rows = (await c.query<Row>(`SELECT t.id,t.result->'integration' AS integration,(SELECT e.detail->'sources' FROM work_events e WHERE e.work_item_id=t.work_item_id
+        AND e.type='finish_pinned' AND e.created_at<=t.created_at ORDER BY e.created_at DESC, e.id DESC LIMIT 1) AS sources
+      FROM work_turns t WHERE t.work_item_id=$1 AND t.stage='finish' AND t.state='done' AND t.result ? 'integration'
+        AND t.result->'externalChecks' @> '[{"status":"not_applicable"}]'`, [itemId])).rows;
+    return rows.flatMap(r => {
+      const i = FinishIntegration.safeParse(r.integration).data;
+      const source = ((r.sources as {branch: string; revision: string; reviewed?: ReviewedCheck[]}[] | null) ?? []).find(x => x.branch === i?.sourceBranch && x.revision === i.sourceRevision);
+      return i && source ? [{turnId: String(r.id), sourceRevision: i.sourceRevision, integratedRevision: i.integratedRevision, reviewed: source.reviewed ?? []}] : [];
+    });
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
@@ -445,46 +573,50 @@ export class WorkStore {
    * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
    */
   /**
-   * `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). `textBy`: the
+   * `planRef`: its number, when it is an item of a plan. `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). `textBy`: the
    * assistant that wrote the item's text, which its agents are told; `by`: the assistant that made the item itself.
    */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planPosition: number | null = null, textBy?: string | null, by: string | null = null) {
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planRef: string | null = null, textBy?: string | null, by: string | null = null) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const limits = WorkLimits.parse(input.limits);
     const playbook = PLAYBOOKS[input.playbook];
     // The brief is posted once; every turn reads it from the room and from its instructions.
-    const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(textBy), input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target,id,assistant)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14,$15,$16) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
+    const itemId = randomUUID(), ref = planRef ?? await this.nextRef(c, roomId);
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(textBy), input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target,id,assistant,ref)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14,$15,$16,$17) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
       input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...textBy ? {by: textBy} : {}}), JSON.stringify(limits),
-      input.finishTarget ? JSON.stringify(input.finishTarget) : null, itemId, by])).rows[0]!;
+      input.finishTarget ? JSON.stringify(input.finishTarget) : null, itemId, by, ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version}, by);
     const first: NextTurn = input.playbook === 'review'
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
     // start updates the row it is given, and the caller returns this row.
-    row.plan_id = planId; row.plan_position = planPosition;
+    row.plan_id = planId;
     await this.start(c, room, row, first, strict);
     return row;
   }
 
+  /** Takes the room's next number, as the database does for a row without one. */
+  private async nextRef(c: PoolClient, roomId: string) {
+    return (await c.query<{ref: string}>('UPDATE rooms SET next_ref=next_ref+1 WHERE id=$1 RETURNING (next_ref-1)::text AS ref', [roomId])).rows[0]!.ref;
+  }
   /**
    * Creates and starts the work item that runs a plan's planning turns (P1). Its brief is the goal;
    * its role holder is the planner. Caller holds the room lock.
    */
-  async createPlanning(c: PoolClient, room: Row, input: {title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
+  async createPlanning(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.plannerId, 'planner');
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const playbook = PLAYBOOKS.plan;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
-      VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId])).rows[0]!;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${input.ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id,ref)
+      VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9,$10) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId, input.ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'plan', version: playbook.version});
     await this.start(c, room, row, {stage: 'planning', role: 'planner', participantId: input.plannerId, round: 1, carry: input.carry});
     return row;
@@ -493,15 +625,15 @@ export class WorkStore {
    * Starts a lead turn for a plan (P10): a work item of its own, so it has the same limits, visibility and
    * briefings as other work. `lead` says why the lead is called. Caller holds the room lock.
    */
-  async createLead(c: PoolClient, room: Row, input: {title: string; brief: string; leadId: string; carry: string; textBy?: string | null; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
+  async createLead(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; leadId: string; carry: string; textBy?: string | null; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.leadId, 'lead');
     const playbook = PLAYBOOKS.lead;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}, about: {kind: 'plan', id: input.lead.planId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
-      VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId])).rows[0]!;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${input.ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}, about: {kind: 'plan', id: input.lead.planId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id,ref)
+      VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9,$10) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId, input.ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'lead', version: playbook.version});
     row.plan_id = input.lead.planId;
     await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: input.carry});
@@ -526,7 +658,7 @@ export class WorkStore {
     const item = await this.item(c, itemId);
     if (item.state !== 'waiting_for_agent' || (item.pending as Pending | null)?.kind !== 'with_lead') return;
     const limits = WorkLimits.parse(item.limits);
-    await this.wait(c, item, {kind: 'limit', detail: `The round limit (${limits.rounds}) is reached and the plan's lead could not settle it. Extend the limits to continue, or accept or stop the work.`}, item.next_turn as NextTurn | null,
+    await this.wait(c, item, {kind: 'limit', detail: `The round limit (${limits.rounds}) is reached and the plan's lead could not settle it. Extend the limits to continue or stop the work.`}, item.next_turn as NextTurn | null,
       await this.system(c, item, {reason: 'limit', limit: 'rounds', value: String(limits.rounds)}));
   }
   /** Checks that referenced messages and files belong to the room. */
@@ -577,6 +709,15 @@ export class WorkStore {
     return true;
   }
 
+  /** The item's code. Rows from other queries do not bring it. */
+  async code(c: PoolClient | Pool, item: Row) {
+    return String(item.code ??= (await c.query<{code: string}>('SELECT work_code($1,$2) AS code', [item.room_id, item.ref])).rows[0]!.code);
+  }
+  /** The item in a sentence for the room: `WEB-23 "Choose a venue"`. */
+  private async named(c: PoolClient, item: Row) { return named(await this.code(c, item), String(item.title)); }
+  /** The item where one text names it, such as a briefing: `WEB-23 Choose a venue`. */
+  private async label(c: PoolClient, item: Row) { return `${await this.code(c, item)} ${String(item.title)}`; }
+
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
   private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); await this.plans.placeFreed(c, item); return; }
@@ -584,9 +725,10 @@ export class WorkStore {
     if (await this.plans.holds(c, item)) {
       await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
       await this.event(c, item, 'held', {});
-      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`, {destination: {kind: 'item', id: String(item.id)}});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`, {destination: {kind: 'item', id: String(item.id)}});
       return;
     }
+    this.store.refreshProject(room);
     // Q2: only an agent whose connector reports integrations carries out a finish with a target; otherwise the owner reassigns or reconnects.
     if (next.stage === 'finish' && item.finish_target) {
       // Without a reviewed branch at a known commit there is nothing to integrate: the work goes back to the maker, not to a finish.
@@ -626,7 +768,7 @@ export class WorkStore {
       await this.plans.nextLead(c, room, leadPlan);
       return;
     }
-    if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next, await this.system(c, item, stop!)); return; }
+    if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue or stop the work.'}, next, await this.system(c, item, stop!)); return; }
     // The plan's allowance covers its items (P5): when it is used up the turn waits and the plan pauses for the owner.
     const plan = await this.plans.allowanceFor(c, item.id, (item.plan_id as string | undefined) ?? null);
     const planHold = plan ? planStop(plan, metered) : null;
@@ -652,7 +794,7 @@ export class WorkStore {
     // The turn keeps the briefing language it was given; a later room change applies to later turns.
     await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry,briefing_language,issue_sign_in) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000), String(room.briefing_language ?? 'en'), next.issueSignIn ?? null]);
     await this.set(c, item, {state: next.stage === 'finish' ? 'finishing' : 'queued', stage: next.stage, round: next.round, pending: null, next_turn: null});
-    await this.event(c, item, 'turn_started', {stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
+    await this.event(c, item, 'turn_started', {...next.role === 'reviewer' ? {reviewerIndex: (item.reviewer_ids as string[]).indexOf(next.participantId)} : {}, stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
   }
   /**
    * Takes back the open turn while its agent has not started it, so pause holds it and a
@@ -682,8 +824,7 @@ export class WorkStore {
   }
   /** Posts the briefing to the room, first, with a pointer to the technical detail. */
   private async announce(c: PoolClient, item: Row, kind: 'item' | 'done', briefing: StoredBriefingValue) {
-    const position = (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
-    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, `${position ? `#${position} ` : ''}${String(item.title)}`, briefing), {destination: {kind: 'item', id: String(item.id)}});
+    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, await this.label(c, item), briefing), {destination: {kind: 'item', id: String(item.id)}});
   }
   /**
    * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
@@ -707,7 +848,7 @@ export class WorkStore {
       const what = taken.action === 'accept' ? 'approved the maker\'s plan' : 'ran the failed turn again (once; another failure waits for the owner)';
       await this.event(c, item, 'default_taken', {decision: taken.action, minutes});
       await this.delegated(c, item, 'timedDefault', {description: `After ${minutes} minutes Synauta ${what}.`, readOnly: true});
-      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`, {destination: {kind: 'item', id: String(item.id)}});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`, {destination: {kind: 'item', id: String(item.id)}});
       await closeAdvice(c, item.decision_id, 'automatic ' + taken.action, '', false);
       await this.decideIn(c, room, item, taken.action, '');
     });
@@ -732,15 +873,15 @@ export class WorkStore {
     rows.sort((x, y) => order.indexOf(String(x.participant_id)) - order.indexOf(String(y.participant_id)));
     const language = rows.find(r => r.briefing_language)?.briefing_language as string | undefined ?? await this.language(c, item.room_id);
     const reviews = rows.flatMap(r => { const result = TurnResult.parse(r.result); return result.type === 'verdict' ? [{handle: String(r.handle), verdict: result.verdict, briefing: result.briefing ?? null}] : []; });
-    return reviewsBriefing(reviews, String(item.title), language);
+    return reviewsBriefing(reviews, await this.label(c, item), language);
   }
   private async system(c: PoolClient, item: Row, stop: SystemStop) {
-    return systemBriefing(stop, String(item.title), await this.language(c, item.room_id));
+    return systemBriefing(stop, await this.label(c, item), await this.language(c, item.room_id));
   }
   /** The briefing a turn result brought, or one Synauta builds when an older connector could not send it. */
   private async resultBriefing(c: PoolClient, item: Row, turn: Row, result: TurnResultInput, legacy: Extract<SystemStop, {reason: 'legacy_connector'}>['result']) {
     const language = await this.turnLanguage(c, item, turn);
-    return result.briefing ? agentBriefing(result.briefing, String(turn.participant_id), language) : systemBriefing({reason: 'legacy_connector', result: legacy}, String(item.title), language);
+    return result.briefing ? agentBriefing(result.briefing, String(turn.participant_id), language) : systemBriefing({reason: 'legacy_connector', result: legacy}, await this.label(c, item), language);
   }
 
   /** Task instructions for a turn (at most 6,000 characters); the room holds the full record. */
@@ -749,7 +890,7 @@ export class WorkStore {
     const notes = (await c.query<{detail: {note: string; messageId: string}}>("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 4", [item.id])).rows.map(r => r.detail);
     const playbook = PLAYBOOKS[item.playbook as keyof typeof PLAYBOOKS];
     const acceptance = (item.acceptance as string[]);
-    const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by) || repeatsNotice(await this.store.assistantText(c, {kind: 'item', id: String(item.id)})),
+    const header = [`Work item ${await this.named(c, item)} · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by) || repeatsNotice(await this.store.assistantText(c, {kind: 'item', id: String(item.id)})),
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
       next.stage === 'finish' && item.finish_target ? finishTargetLine(await this.finishSpec(c, item)) : '',
@@ -759,9 +900,7 @@ export class WorkStore {
     const room = 'The full brief, notes and earlier results are in this room\'s conversation.';
     let instructions = `${header}\n\n${brief}`;
     if (instructions.length > 5900) instructions = `${header.slice(0, 4500)}\n\n${brief.slice(0, Math.max(0, 5800 - Math.min(header.length, 4500)))}…\n\n${room}`;
-    // The first turn of a plan item starts before the plan links the item, so its number comes with the row.
-    const position = item.plan_position as number | null ?? (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
-    return {title: `${position ? `#${position} · ` : ''}${next.stage} ${next.round} · ${String(item.title).slice(0, 150)}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
+    return {title: `${await this.code(c, item)} · ${next.stage} ${next.round} · ${String(item.title).slice(0, 150)}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
       participantId: next.participantId, messageIds: [...new Set([refs.briefMessageId, ...refs.messageIds, ...notes.map(n => n.messageId)])].slice(0, 8), attachmentIds: refs.attachmentIds};
   }
 
@@ -808,7 +947,7 @@ export class WorkStore {
   /** The full context of a work turn, for connectors that negotiated `dispatch`. */
   async context(chainId: string, features: string[] = []): Promise<WorkTurnContextInput | undefined> {
     const db = this.store.pool;
-    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i."references"->>'by' AS text_by,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language,${parallelTaskSql('w.task_id')} AS side_by_side FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
+    const turn = (await db.query<Row>(`SELECT w.*,work_code(i.room_id,i.ref) AS code,i.title,i.brief,i."references"->>'by' AS text_by,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language,${parallelTaskSql('w.task_id')} AS side_by_side FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
     const notes = (await db.query<{note: string; by: string | null}>("SELECT detail->>'note' AS note,assistant->>'name' AS by FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => marked(r.by, r.note).slice(0, 4000)).reverse();
@@ -818,6 +957,9 @@ export class WorkStore {
       .filter(r => planning || !(PLANNING_RESULTS as readonly string[]).includes((r.result as TurnResultInput).type))
       // Sign-in requests reach only connectors that know them (tool-sign-in), and only after they ended: without the code.
       .filter(r => features.includes('tool-sign-in') || (r.result as TurnResultInput).type !== 'sign_in')
+      // The next turn has the outcome in its carry. Even older connectors
+      // that understand device codes may not parse a personal link result.
+      .filter(r => (r.result as {signIn?: SignInRequestInput}).signIn?.flow !== 'link')
       .filter(r => features.includes('sign-in-on-open') || !(r.result as {signIn?: SignInRequestInput}).signIn?.deferred)
       .map(r => (r.result as TurnResultInput).type === 'sign_in' ? {...r, result: {...r.result as Extract<TurnResultInput, {type: 'sign_in'}>, signIn: endedSignIn((r.result as Extract<TurnResultInput, {type: 'sign_in'}>).signIn)}} : r)
       // Briefings are for the owner, in the owner's language; agents receive results without them.
@@ -845,10 +987,10 @@ export class WorkStore {
       notRequired: features.includes('room-checks') ? gate.checksNotRequired : gate.checksNotRequired.slice(0, CHECKS_NOT_REQUIRED_MAX * 2),
       failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80),
     } : undefined;
-    return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
+    return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: `${await this.code(db, turn)} ${turn.title}`.slice(0, 200), playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...(features.includes('standing-grants') ? {standingGrants: await this.grants(db, turn, features)} : {}),
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', stepsForAgent(await itemSteps(db, turn.work_item_id, turn), String(turn.participant_id)), String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
@@ -867,8 +1009,28 @@ export class WorkStore {
     const signIn = result.type === 'sign_in' && features.includes('tool-sign-in');
     if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split && !signIn) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
+    if ('outputs' in parsed) {
+      for (const output of parsed.outputs) {
+        if (output.kind !== 'attachment') continue;
+        // Only a delivered room file or a staged upload of this very run is eligible.
+        const files = await c.query<{id:string}>(`SELECT id FROM attachments
+          WHERE owner_id=$1 AND room_id=$2 AND state='ready'
+          AND ((id=$4 AND (message_id IS NOT NULL OR run_id=$3)) OR (run_id=$3 AND upload_key=$4)) LIMIT 2`,
+          [this.store.ownerId,run.room_id,run.id,output.attachmentId]);
+        if (files.rows.length !== 1) throw new DomainError('output_attachment_unavailable',409);
+        output.attachmentId = files.rows[0]!.id;
+      }
+    }
+    const fallback = turn.issue_sign_in ? signInFallbackProblem(parsed) : null;
+    if (fallback) throw new DomainError('sign_in_invalid', 409, {problem: fallback});
+    if (parsed.suggestion) {
+      if (!features.includes('contitext-recording')) throw new DomainError('feature_not_negotiated', 409);
+      const code = parsed.type === 'sign_in' && parsed.signIn.code;
+      const value = parsed.suggestion.text;
+      parsed.suggestion.text = cleanProjectText(code ? value.split(code).join('[redacted]') : value).slice(0, 1000) || '[redacted]';
+    }
     if (parsed.type === 'sign_in') {
-      // Only what the tool shows in public; nothing that looks like a credential is stored (tool-sign-in).
+      // A personal link has its own private transport. Validate before separating it from the public result.
       // The whole result: the request and the briefing, which the room posts as a message.
       const problem = signInStageProblem(parsed.signIn, turn.issue_sign_in as string | undefined, features.includes('sign-in-on-open')) ?? signInResultProblem(parsed);
       if (problem) throw new DomainError('sign_in_invalid', 409, {problem});
@@ -880,6 +1042,10 @@ export class WorkStore {
       const code = parsed.signIn.code;
       if (code && parsed.briefing) parsed.briefing = Object.fromEntries(Object.entries(parsed.briefing).map(([k, v]) => [k, v.split(code).join('[sign-in code]')])) as typeof parsed.briefing;
     }
+    // Never pass the personal URL to PostgreSQL, including in a query parameter.
+    const personal = parsed.type === 'sign_in' && parsed.signIn.flow === 'link' && parsed.signIn.url
+      ? {url: parsed.signIn.url, expiresAt: parsed.signIn.expiresAt!} : null;
+    if (personal && parsed.type === 'sign_in') delete parsed.signIn.url;
     if (parsed.type === 'proposal' || parsed.type === 'split') {
       if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
       await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
@@ -906,6 +1072,12 @@ export class WorkStore {
         // Only a finish with a target may report more than EXTERNAL_CHECKS_MAX checks (finish-recovery).
         if (parsed.type === 'ready_for_review' && (parsed.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX && !(turn.stage === 'finish' && turn.finish_target && features.includes('finish-recovery')))
           throw new DomainError('external_checks_invalid', 409, {problem: `at most ${EXTERNAL_CHECKS_MAX} external checks in one result`});
+        // Evidence for a manual job on a PR is never valid for the integrated commit.
+        if (parsed.externalChecks.some(k => k.status === 'not_applicable')) {
+          const problem = !features.includes('check-applicability') ? 'this connector cannot report "not_applicable": update it'
+            : notApplicableProblem(turn.stage === 'finish' && turn.finish_target ? await this.finishSpec(c, await this.item(c, String(turn.work_item_id), false)) : null, parsed);
+          if (problem) throw new DomainError('external_checks_invalid', 409, {problem});
+        }
       }
     }
     // Outputs carry no credentials, in any result (Q2).
@@ -943,9 +1115,33 @@ export class WorkStore {
       throw new DomainError('briefing_required', 409);
     // A connector without the feature never sends one; a briefing it could not have negotiated is not stored.
     if (parsed.briefing && !(run.runner_features as string[] | null)?.includes('owner-briefing')) delete parsed.briefing;
+    // A question or blocker brings the answers the owner can choose from, from a connector that knows them.
+    if (parsed.type === 'question' || parsed.type === 'blocked') {
+      if (!features.includes('ready-answers')) { delete parsed.ask; delete parsed.steps; delete parsed.answers; }
+      else {
+        const problem = readyAnswersProblem(parsed, String(turn.briefing_language ?? 'en'));
+        if (problem) throw new DomainError('answers_invalid', 409, {problem});
+      }
+    }
     // A replay compares content, not key order: jsonb does not keep the order the result was sent in.
-    if (turn.result) { if (canonical(turn.result) === canonical(parsed)) return; throw new DomainError('turn_result_already_recorded', 409); }
+    if (turn.result) {
+      if (canonical(turn.result) === canonical(parsed) && (!personal || currentLink(String(turn.id)) === personal.url)) return;
+      throw new DomainError(parsed.suggestion ? 'only_one_suggestion_per_turn' : 'turn_result_already_recorded', 409);
+    }
+    if (parsed.suggestion) {
+      const context = (run.context_snapshot as PreparedContext).contitext;
+      const room = await this.store.room(c, String(run.room_id));
+      if (!context?.recording || !room.record_milestones || context.project !== room.contitext_project)
+        throw new DomainError('recording_changed_submit_without_suggestion', 409);
+      const participant = (await c.query<{handle:string}>('SELECT handle FROM room_participants WHERE id=$1', [turn.participant_id])).rows[0]!;
+      const agent = '@' + participant.handle;
+      const target = {kind:'item' as const, id:String(turn.work_item_id)};
+      const queued = await enqueueSuggestion(c, String(run.room_id), String(turn.id), {...parsed.suggestion, agent, target});
+      if (queued) await this.store.append(c, String(run.room_id), 'system', 'Work item',
+        `${agent} suggested a ${parsed.suggestion.kind} for ${context.project}: ${parsed.suggestion.text}`, {destination:target});
+    }
     await c.query('UPDATE work_turns SET result=$2 WHERE id=$1', [turn.id, JSON.stringify(parsed)]);
+    if (personal) keepLink(String(turn.id), personal.url, personal.expiresAt);
   }
 
   /** Moves every work item of the room on after its open turn's task changed. Caller holds the room lock. */
@@ -974,8 +1170,27 @@ export class WorkStore {
         }
         continue;
       }
+      // An older connector does not say that the agent went on without an answer: requests still open end with the turn.
+      await closeSteps(this.store, c, roomId, 's.run_id IN (SELECT r.id FROM runs r JOIN task_attempts a ON a.chain_id=r.chain_id WHERE a.task_id=$2)', [turn.task_id]);
       // The task left execution: close the turn with its result, or as failed.
       const result = turn.result ? TurnResult.parse(turn.result) : null;
+      // Some programs supply files with their final reply, after submitting the result.
+      // Match names only within this task's delivered files. Never guess between namesakes.
+      if (result && 'outputs' in result && result.outputs.some(o => o.kind === 'file')) {
+        const files = (await c.query<{id:string;filename:string}>(`SELECT f.id,f.filename FROM attachments f
+          JOIN runs r ON r.id=f.run_id JOIN task_attempts a ON a.chain_id=r.chain_id
+          WHERE a.task_id=$1 AND f.message_id=r.result_message_id AND f.state='ready' AND f.direction='out'`,[turn.task_id])).rows;
+        let changed = false;
+        for (const [index, output] of result.outputs.entries()) {
+          if (output.kind !== 'file') continue;
+          const name = output.path.split(/[\\/]/).at(-1);
+          const matches = files.filter(f => f.filename === name);
+          if (matches.length !== 1) continue;
+          result.outputs[index] = {kind:'attachment', attachmentId:matches[0]!.id};
+          changed = true;
+        }
+        if (changed) await c.query('UPDATE work_turns SET result=$2 WHERE id=$1',[turn.id,JSON.stringify(result)]);
+      }
       const report = result ? null : await this.lastFailureReport(c, String(turn.task_id));
       const end = result ? null : turn.task_state === 'cancelled' ? String(turn.task_reason ?? 'cancelled') : turn.task_state === 'reply_received' ? 'no_result' : String(turn.task_reason ?? turn.task_state);
       // Keep explicit cancellation, budget and deadline outcomes. A generic end must not hide a concrete failure.
@@ -983,13 +1198,24 @@ export class WorkStore {
       await c.query('UPDATE work_turns SET state=$2,reason=$3,finished_at=now() WHERE id=$1', [turn.id, result ? 'done' : 'failed', reason]);
       await this.event(c, item, result ? 'turn_result' : 'turn_failed', {turnId: turn.id, stage: turn.stage, round: turn.round, ...(result ? {result: result.type} : {reason})});
       // A lead turn run again keeps what it was handed, such as the owner's answer (P10).
-      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : '',
+      let participantId = String(item.maker_id);
+      if (turn.role === 'reviewer') {
+        // The reviewer slot survives reassignment. Keep the original participant on the historical turn.
+        const reviewers = item.reviewer_ids as string[];
+        participantId = String(turn.participant_id);
+        if (!reviewers.includes(participantId)) {
+          const slot = (await c.query<{idx:number}>(`SELECT (detail->>'reviewerIndex')::int AS idx FROM work_events
+            WHERE work_item_id=$1 AND type='turn_started' AND detail->>'taskId'=$2`, [item.id,turn.task_id])).rows[0]?.idx;
+          participantId = reviewers[slot ?? 0]!;
+        }
+      }
+      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId, round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : '',
         ...!result && turn.issue_sign_in ? {issueSignIn: String(turn.issue_sign_in)} : {}};
       // A turn cut off by the item's time allowance waits as a limit, so Extend continues it.
       if (!result && DURATION_REASONS.includes(String(reason)) && await this.outOfTime(c, item)) {
         if (await this.extendWithinPlan(c, room, item, again)) { await this.start(c, room, item, again); continue; }
         const seconds = allowance(WorkLimits.parse(item.limits).seconds);
-        await this.wait(c, item, {kind: 'limit', detail: `The execution time allowance (${seconds}) ran out during this turn. Extend the limits to run the turn again, or accept or stop the work.`}, again,
+        await this.wait(c, item, {kind: 'limit', detail: `The execution time allowance (${seconds}) ran out during this turn. Extend the limits to run the turn again or stop the work.`}, again,
           await this.system(c, item, {reason: 'limit', limit: 'time', value: seconds, duringTurn: true}));
         continue;
       }
@@ -1052,7 +1278,11 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'sign_in', detail: clip(`${r.tool} needs a sign-in${r.computer ? ` on ${r.computer}` : ''}${r.deferred ? ': open the card to start sign-in' : r.flow === 'command' ? ': run the command on the card there' : ': open the page on the card and complete it'}.`, 4000)}, again, await this.resultBriefing(c, item, turn, result, 'question'), !turn.issue_sign_in);
       return;
     }
-    if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n'), ...result.options.length ? {options: result.options} : {}}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
+    if (result.type === 'question') {
+      const options = result.answers ? [] : [...new Set(result.options)];
+      await this.wait(c, item, {kind: 'question', detail: result.question, ...options.length ? {options} : {}, ...askedOf(result, await this.turnLanguage(c, item, turn))}, again, await this.resultBriefing(c, item, turn, result, 'question'));
+      return;
+    }
     if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
       // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
       // Required checks that block are listed before the problem.
@@ -1067,7 +1297,10 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'finish_conflict', detail: detail.slice(0, 4000)}, {...again, carry: clip(`The previous finish attempt stopped: ${problemLine(result.finishProblem)}`, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
       return;
     }
-    if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
+    // Known from the records of the turn's requests, not from how the agent describes its problem.
+    const missed = result.type === 'blocked' ? (await itemSteps(c, item.id)).missed.length : 0;
+    if (result.type === 'blocked' && missed) { await this.wait(c, item, {kind: 'permission', detail: 'Nobody answered the missed step in time. A note cannot allow it.'}, again, await this.system(c, item, {reason: 'missed_steps', count: missed})); return; }
+    if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`, ...askedOf(result, await this.turnLanguage(c, item, turn))}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
       // Q2: an integration is checked again as it completes, against the rules as they stand now, such as a check
       // the owner requires again; one that no longer fits is not recorded and the finish runs again.
@@ -1078,10 +1311,10 @@ export class WorkStore {
           // Its readings that did not pass stay followed too, on the commit each ran on, as for readings that blocked:
           // a later attempt, on this commit or another, must read them again or the owner waives them.
           const target = FinishTarget.parse(item.finish_target);
-          const direct = (result.externalChecks ?? []).flatMap(k => { const on = k.status === 'passing' ? null : readingCommit(result, target, k); return on ? [{name: k.name, observedAt: k.observedAt, revision: on}] : []; });
+          const direct = (result.externalChecks ?? []).flatMap(k => { const on = k.status === 'passing' ? null : readingCommit(result, target, k); return on ? [{name: k.name, observedAt: k.observedAt, status: k.status, revision: on}] : []; });
           // And every reading the gate holds blocking, mapped as for finish_checks_blocking: on its own full commit when it names one,
           // otherwise (no revision, or a shortened one) on this result's integrated commit.
-          const gated: {name: string; observedAt: string; revision?: string}[] = (await this.checkGate(c, item)).blocking.map(v => ({name: v.name, observedAt: v.observedAt, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}));
+          const gated: {name: string; observedAt: string; status: string; revision?: string}[] = (await this.checkGate(c, item)).blocking.map(v => ({name: v.name, observedAt: v.observedAt, status: v.status, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}));
           const checks = [...new Map([...direct, ...gated].map(k => [`${k.revision ?? result.integration?.integratedRevision} ${checkNameKey(k.name)} ${k.observedAt}`, k])).values()];
           if (result.integration) await this.event(c, item, 'integration_reported', {turnId: turn.id, sourceBranch: result.integration.sourceBranch, sourceRevision: result.integration.sourceRevision, integratedRevision: result.integration.integratedRevision, ...checks.length ? {checks} : {}});
           await this.wait(c, item, {kind: 'blocked', detail: `The finish result no longer meets the item's rules: ${problem}.\nAnswer to run the finish again, or stop.`.slice(0, 4000)},
@@ -1092,11 +1325,14 @@ export class WorkStore {
       }
       // Delivered work whose required checks block is not completed: the owner sends it back to retry, waives them, or stops (Q2).
       const gate = result.type === 'ready_for_review' ? await this.checkGate(c, item) : null;
+      // The history names every check that was settled because its system does not run it after the merge, and why.
+      const settled = (gate?.settled ?? []).filter(v => v.turnId === String(turn.id));
+      if (settled.length) await this.event(c, item, 'checks_settled', {turnId: turn.id, checks: settled.map(v => ({name: v.name, integratedRevision: v.revision, ...v.applicability, ...v.settled, turnId: v.settled!.turnId}))});
       if (gate?.blocking.length) {
         const lines = blockingLines(gate.blocking);
         if (item.finish_target) await this.event(c, item, 'finish_checks_blocking', {turnId: turn.id, integratedRevision: result.type === 'ready_for_review' ? result.integration?.integratedRevision : undefined,
           // Each with the commit it ran on when known, so a failure is resolved on that commit only.
-          checks: gate.blocking.map(v => ({name: v.name, observedAt: v.observedAt, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}))});
+          checks: gate.blocking.map(v => ({name: v.name, observedAt: v.observedAt, status: v.status, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}))});
         await this.wait(c, item, {kind: 'checks_blocking', detail: `Required checks block completion:\n${lines}\nSend it back to carry out the finish again, waive the checks and accept, or stop.`.slice(0, 4000)},
           {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round, carry: `Required checks blocked completion after the finish:\n${lines}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
         return;
@@ -1106,7 +1342,7 @@ export class WorkStore {
         if (optional.length) await this.delegated(c, item, 'optionalChecks', {names: optional, readOnly: true});
       }
       const briefing = await this.resultBriefing(c, item, turn, result, 'finished');
-      await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing});
+      await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing}, '', true);
       await this.announce(c, item, 'done', briefing);
       return;
     }
@@ -1223,9 +1459,12 @@ export class WorkStore {
       const decision = (rule: DelegationRule) => group.find(e => e.detail.rule === rule)?.detail;
       const split = decision('scopedSplit'), approval = decision('acceptReview');
       const limits = decision('extendLimits');
-      const plan = (await c.query<Row>(`SELECT p.*,i.id AS original,i.replaced_by FROM work_plan_items i
-        JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1 FOR UPDATE`, [id])).rows[0];
-      if (plan && (!['running', 'done'].includes(String(plan.state)) || plan.lead_id)) throw stale;
+      const plan = (await c.query<Row>(`SELECT p.*,i.id AS original,i.replaced_by,
+        p.updated_at=(SELECT created_at FROM work_events WHERE id=$2) AS same_transition FROM work_plan_items i
+        JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1 FOR UPDATE`, [id, eventId])).rows[0];
+      // Undo can reopen only the automatic completion caused by this very acceptance.
+      const autoClosed = approval && item.state === 'accepted' && plan?.state === 'completed' && plan.same_transition && !plan.final_approval;
+      if (plan && ((!autoClosed && !['running', 'done'].includes(String(plan.state))) || plan.lead_id)) throw stale;
       let next = item.next_turn as NextTurn | null;
       if (split) {
         if (!plan || item.state !== 'stopped' || canonical(plan.replaced_by) !== canonical(split.items)) throw stale;
@@ -1243,7 +1482,7 @@ export class WorkStore {
       } else if (item.state === 'accepted' && approval) {
         if (plan && (await c.query(`SELECT 1 FROM work_plan_items i JOIN work_items w ON w.id=i.work_item_id
           WHERE i.plan_id=$1 AND w.id<>$2 AND w.created_at >= (SELECT created_at FROM work_events WHERE id=$3)`, [plan.id, id, eventId])).rowCount) throw stale;
-        if (plan?.state === 'done') await c.query("UPDATE work_plans SET state='running',updated_at=now() WHERE id=$1", [plan.id]);
+        if (plan && (plan.state === 'done' || autoClosed)) await c.query("UPDATE work_plans SET state='running',waiting_since=NULL,updated_at=now() WHERE id=$1", [plan.id]);
       } else {
         next ??= await this.withdrawUnstarted(c, room, item);
         if (!next) throw stale;
@@ -1262,17 +1501,21 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string) {
+  async decide(id: string, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string, answer?: number) {
     return this.locked(id, (c, room, item) => {
       if (waivers.length) ownerOnly('waive required checks');
       if (signIn || (decision !== 'stop' && (item.pending as Pending | null)?.kind === 'sign_in')) ownerOnly('answer a sign-in');
       if (decision === 'accept') needs('accept_work');
+      if (decision === 'refuse_step') ownerOnly('refuse an agent\'s step');
       checkDecision(item, decisionId);
-      return this.decideIn(c, room, item, decision, note, waivers, signIn);
+      // By number: the text comes from the question that waits now, never from the caller.
+      const ready = answer === undefined ? null : (item.pending as Pending | null)?.answers?.[answer - 1];
+      if (ready === undefined) throw new DomainError('ready_answer_not_found', 409);
+      return this.decideIn(c, room, item, decision, ready?.text ?? note, waivers, signIn);
     });
   }
   /** An owner decision. Caller holds the room lock and the item row. */
-  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
     {
       // The owner's decision shows in what follows from it; an assistant's is recorded as its own.
       if (assistant()) await this.event(c, item, 'decision', {decision}, stamp());
@@ -1280,7 +1523,29 @@ export class WorkStore {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
-      if (note) await this.postNote(c, item, note);
+      if (decision === 'answer' && pending?.kind === 'turn_failed' && await this.failedHold(c, item.id)) throw new DomainError('execution_hold', 409);
+      const answersStep = decision === 'ask_again' || decision === 'refuse_step';
+      // A missed step is never answered with text or by accepting: neither could allow it.
+      if (answersStep !== (pending?.kind === 'permission') && !(pending?.kind === 'permission' && decision === 'send_back')) throw new DomainError('work_decision_not_allowed', 409);
+      if (answersStep) await this.answerMissed(c, item, decision);
+      if (decision === 'answer' && pending?.kind === 'question' && note.trim()) {
+        await recordDecision(c,item,'item',String(item.decision_id),'Answered: '+(pending.ask ?? pending.detail).slice(0,800),note);
+      } else if (decision === 'send_back' && item.playbook !== 'plan') {
+        await recordDecision(c,item,'item',String(item.decision_id),'Requested changes',note);
+      } else if (decision === 'accept' && acceptsWork(pending?.kind)) {
+        if (!await this.submitted(c, item)) throw new DomainError('work_decision_not_allowed', 409);
+        const unmet = (item.criteria as {status:string;criterion:string}[]).filter(k=>k.status==='not_met').map(k=>k.criterion);
+        const exceptions = [...waivers.map(w=>w.name),...unmet];
+        const objections = await c.query(`SELECT 1 FROM (
+          SELECT DISTINCT ON (participant_id) result FROM work_turns
+          WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' AND result->>'type'='verdict'
+          ORDER BY participant_id,created_at DESC
+        ) latest WHERE result->>'verdict'='changes_requested'`,[item.id,item.round]);
+        if (objections.rowCount) exceptions.push('Reviewer requested changes');
+        if (exceptions.length) await recordDecision(c,item,'item',String(item.decision_id),'Accepted exception: '+exceptions.join(', ').slice(0,800),
+          note.trim() || 'No reason supplied.');
+      }
+      if (note) await this.postNote(c, item, note, decision === 'send_back');
       const carry = note ? says('The owner says:\n', note) : '';
       if (item.state === 'ready_for_you') {
         if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
@@ -1327,10 +1592,23 @@ export class WorkStore {
         await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
         return;
       }
+      // Only a held finish is sent back from here (above): anything else is answered.
+      if (decision === 'send_back' && pending.kind === 'permission') throw new DomainError('work_decision_not_allowed', 409);
       if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
+  }
+  /**
+   * The owner's answer to steps that nobody answered in time. Neither choice allows a step: asking again only starts a
+   * turn whose agent asks with a new request. A refusal is kept with the step, so every later turn hears of it.
+   */
+  private async answerMissed(c: PoolClient, item: Row, decision: 'ask_again' | 'refuse_step') {
+    const {missed} = await itemSteps(c, item.id), steps = missed.map(s => s.id);
+    await this.event(c, item, decision === 'ask_again' ? 'steps_asked_again' : 'steps_refused', {steps}, stamp());
+    if (decision === 'ask_again') return;
+    await c.query('UPDATE step_approvals SET refused_at=clock_timestamp() WHERE id=ANY($1::uuid[])', [steps]);
+    for (const s of missed) await this.store.append(c, String(item.room_id), 'system', 'Approval', `${s.agentName} asked: ${s.title.slice(0, 200)}. You answered: Do not allow.`, {destination: {kind: 'item', id: String(item.id)}});
   }
   /** The item's latest sign-in request (tool-sign-in): the newest turn that ended with one, or null. */
   private async latestSignIn(c: PoolClient, itemId: unknown): Promise<{id: string; request: SignInRequestInput} | null> {
@@ -1353,6 +1631,7 @@ export class WorkStore {
     for (const row of open) {
       const request = SignInRequest.parse((row.result as {signIn: unknown}).signIn);
       await c.query(`UPDATE work_turns SET result=jsonb_set(result,'{signIn}',$2::jsonb) WHERE id=$1`, [row.id, JSON.stringify(endedSignIn(request))]);
+      forgetLink(String(row.id));
       await this.event(c, item, 'sign_in_ended', {requestId: String(row.id), tool: request.tool, outcome});
     }
   }
@@ -1371,21 +1650,32 @@ export class WorkStore {
     const ended = await this.signInEnd(c, item, latest.id);
     if (ended === answer.outcome && !['accepted', 'failed', 'stopped'].includes(String(item.state))) return;
     if (ended || item.state !== 'waiting_for_you' || (item.pending as Pending | null)?.kind !== 'sign_in') throw new DomainError('sign_in_ended', 409, {problem: ended ? `the request already ended: ${ended}` : 'the item no longer waits for this sign-in'});
-    const r = latest.request, expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
+    const r = latest.request, expired = expiredSignIn(latest.id, r);
     if (answer.outcome === 'completed' && r.deferred) throw new DomainError('sign_in_not_started', 409);
-    if (answer.outcome === 'renew' && !expired && !r.deferred && r.flow !== 'command') return;
+    if (answer.outcome === 'renew' && !expired && !r.deferred && r.flow !== 'command' && r.flow !== 'link') return;
     await closeAdvice(c, item.decision_id, answer.outcome);
     if (answer.outcome === 'completed' && expired) throw new DomainError('sign_in_expired', 409);
     const next = item.next_turn as NextTurn | null;
     if (!next) throw new DomainError('work_decision_not_allowed', 409);
     await this.endSignIn(c, item, answer.outcome);
     const where = r.computer ? ` on ${r.computer}` : '';
-    const carry = r.deferred && answer.outcome === 'renew' ? `The owner opened the sign-in card for ${r.tool}${where}. Start its sign-in now and return its public page and expiry on this card.`
+    const carry = r.deferred && answer.outcome === 'renew' ? `The owner opened the sign-in card for ${r.tool}${where}. Start its sign-in now. Return the page or personal link and expiry only in the sign_in result.`
       : answer.outcome === 'completed' ? `The owner completed the sign-in for ${r.tool}${where}. Check that ${r.tool} is signed in, then continue the work. If it is not, end the turn with a new sign_in request.`
       : answer.outcome === 'declined' ? `The owner could not complete the sign-in for ${r.tool}${where}. Continue without it if you can; otherwise end the turn with "blocked" saying what the sign-in is needed for.`
       : `The owner asked for a new sign-in for ${r.tool}${where}${expired ? ': the earlier code expired' : ''}. Start the tool's sign-in again and end the turn with a new sign_in request, or continue if ${r.tool} is already signed in.`;
     const issue = answer.outcome === 'renew' && r.flow !== 'command';
     await this.start(c, room, item, {...next, ...issue ? {issueSignIn: r.tool} : {}, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
+  }
+  async openLink(id: string, requestId: string) {
+    ownerOnly('open a personal sign-in');
+    return this.store.transaction(async c => {
+      const item = await this.item(c, id);
+      const card = await this.signInView(c, item);
+      if (card?.flow !== 'link' || card.requestId !== requestId) throw new DomainError('sign_in_ended', 409);
+      const url = currentLink(requestId);
+      if (!url || card.expired) throw new DomainError('sign_in_expired', 409);
+      return {url};
+    });
   }
   /** The sign-in the item waits for, as the owner's card shows it (tool-sign-in); null when it waits for none. */
   private async signInView(c: PoolClient, row: Row) {
@@ -1393,8 +1683,10 @@ export class WorkStore {
     const latest = await this.latestSignIn(c, row.id);
     if (!latest || await this.signInEnd(c, row, latest.id)) return null;
     const r = latest.request;
-    const expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
-    return {requestId: latest.id, deferred: Boolean(r.deferred), tool: r.tool, flow: r.flow, url: expired ? null : r.url ?? null, code: expired ? null : r.code ?? null, expiresAt: r.expiresAt ?? null, command: r.command ?? null,
+    const expired = expiredSignIn(latest.id, r);
+    const url = r.flow === 'link' && !expired ? currentLink(latest.id) : undefined;
+    return {...url ? {itemId: String(row.id), host: new URL(url).host, account: r.account, remaining: r.remaining, choice: r.choice} : {},
+      requestId: latest.id, deferred: Boolean(r.deferred), tool: r.tool, flow: r.flow, url: expired || r.flow === 'link' ? null : r.url ?? null, code: expired ? null : r.code ?? null, expiresAt: r.expiresAt ?? null, command: r.command ?? null,
       instructions: expired ? '' : r.instructions, computer: r.computer ?? null, expired};
   }
   /**
@@ -1418,7 +1710,7 @@ export class WorkStore {
     const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, revision: v.revision, note: note.slice(0, 2000), at}));
     await c.query('UPDATE work_items SET check_waivers=check_waivers || $2::jsonb WHERE id=$1', [item.id, JSON.stringify(added)]);
     item.check_waivers = [...(item.check_waivers as object[] | undefined) ?? [], ...added];
-    await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note});
+    await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note, explanation: waiverHistory(note)});
   }
   /** The check names the owner does not require for one item (Q2). */
   async setChecksNotRequired(id: string, names: string[]) {
@@ -1436,6 +1728,7 @@ export class WorkStore {
     const began = item.stage === 'finish' && Boolean((await c.query(`SELECT 1 FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs r ON r.chain_id=a.chain_id
       WHERE w.work_item_id=$1 AND w.stage='finish' AND r.runner_id IS NOT NULL LIMIT 1`, [item.id])).rowCount);
     if (item.finish_instruction && item.maker_id && !began) {
+      await this.event(c,item,'finish_authorized',{automatic:!byOwner},byOwner ? stamp() : null);
       const finish: NextTurn = {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry};
       // Q2: the finish integrates the reviewed work; what it may integrate is pinned once, when the item is first accepted.
       if (item.finish_target && item.finish_sources == null) await this.pinAccepted(c, item, FinishTarget.parse(item.finish_target));
@@ -1450,7 +1743,7 @@ export class WorkStore {
       const {problem} = await this.finishOutcome(c, item);
       if (problem) throw new DomainError('work_finish_required', 409, {problem});
     }
-    await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
+    await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null}, '', !byOwner);
   }
   private sourceCandidates(rows: Row[], target: FinishTargetInput) {
     const delivered = rows.find(r => r.stage === 'make');
@@ -1489,11 +1782,13 @@ export class WorkStore {
     const gate = await this.externalChecks(c, item, await this.outputs(c, item.id));
     const sources = [...candidates].flatMap(([branch, revision]) => revision ? [{branch, revision,
       passing: [...new Set(gate.externalChecks.filter(v => v.current && v.status === 'passing' && v.revision === revision).map(v => v.name))].slice(0, 80)}] : []).slice(0, 8);
+    // How each check stood on each reviewed commit now: what a check that does not run after the merge is settled by.
+    const reviewed = sources.map(x => ({...x, reviewed: reviewedChecks(gate.externalChecks, x.revision).slice(0, 80)}));
     const one = sources.length === 1 ? sources[0]! : null;
     await c.query('UPDATE work_items SET finish_sources=$2,finish_required_checks=$3,finish_source_branch=$4,accepted_revision=$5,updated_at=now() WHERE id=$1',
       [item.id, JSON.stringify(sources), JSON.stringify(requiredChecks), one?.branch ?? null, one?.revision ?? null]);
     Object.assign(item, {finish_sources: sources, finish_required_checks: requiredChecks, finish_source_branch: one?.branch ?? null, accepted_revision: one?.revision ?? null});
-    await this.event(c, item, 'finish_pinned', {sources, requiredChecks});
+    await this.event(c, item, 'finish_pinned', {sources: reviewed, requiredChecks});
   }
   /** What the finish of an item with a target must integrate and report (Q2); checks the owner no longer requires are left out. */
   private async finishSpec(c: PoolClient, item: Row, exceptTurn?: string): Promise<FinishSpec> {
@@ -1501,6 +1796,7 @@ export class WorkStore {
     const spec: FinishSpec = {target: FinishTarget.parse(item.finish_target), sources: ((item.finish_sources as FinishSpec['sources'] | null) ?? []).map(x => ({...x, passing: x.passing ?? []})),
       requiredChecks: ((item.finish_required_checks as string[] | null) ?? []).filter(n => !notRequired.has(checkNameKey(n))),
       integrated: await this.earlierIntegrations(c, item), failedChecks: await this.unresolvedFailures(c, item, exceptTurn)};
+    if (spec.integrated?.length && await this.targetLost(c, item, spec.integrated[0]!.integratedRevision)) spec.lost = true;
     const incomplete = await this.incomplete(c, item, spec, exceptTurn);
     return incomplete ? {...spec, incomplete} : spec;
   }
@@ -1527,28 +1823,34 @@ export class WorkStore {
    * it. The latest report of each check on each commit counts. A failure on a commit an attempt recorded or pushed is
    * resolved only by a reading of that very commit; one on a commit nobody pushed, by a reading of any later integration.
    */
-  private async unresolvedFailures(c: PoolClient, item: Row, exceptTurn?: string): Promise<{name: string; at: string; revision: string}[]> {
+  private async unresolvedFailures(c: PoolClient, item: Row, exceptTurn?: string): Promise<{name: string; at: string; revision: string; ran?: boolean}[]> {
     const rows = (await c.query<Row>(`SELECT type,detail,created_at FROM work_events WHERE work_item_id=$1 AND type IN ('finish_checks_blocking','finish_problem','integrated','integration_reported')
       AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at, id`, [item.id])).rows;
-    const failed = new Map<string, {name: string; at: string; revision: string}>();
+    const failed = new Map<string, {name: string; at: string; revision: string; ran?: boolean}>();
     const integratedIn = new Map(rows.filter(x => x.type === 'integrated').map(x => [String((x.detail as {turnId: string}).turnId), String((x.detail as {integratedRevision: string}).integratedRevision)]));
     for (const r of rows) {
-      const d = r.detail as {turnId?: string; kind?: string; checks?: {name: string; observedAt: string; revision?: string}[]; failedChecks?: string[]; observedAt?: string; integratedRevision?: string};
+      const d = r.detail as {turnId?: string; kind?: string; checks?: {name: string; observedAt: string; status?: string; revision?: string}[]; failedChecks?: string[]; observedAt?: string; integratedRevision?: string};
       if (r.type === 'integrated' || d.turnId === exceptTurn || (r.type === 'finish_problem' && d.kind !== 'checks_failed')) continue;
       // The commit the checks failed on: the stop names it, and readings that blocked are of the attempt's integration.
       const revision = d.integratedRevision ?? integratedIn.get(String(d.turnId));
       if (!revision) continue;
       // Dated by when the agent read the failure, on the same clock as the readings that resolve it.
-      const reported: {name: string; observedAt: string; revision?: string}[] = r.type !== 'finish_problem' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
+      const reported: {name: string; observedAt: string; status?: string; revision?: string}[] = r.type !== 'finish_problem' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
       // The latest observed failure of each check on each commit counts, whatever order the reports arrived in.
-      for (const {name, observedAt, revision: ran} of reported) {
-        const on = ran ?? revision, key = `${on} ${checkNameKey(name)}`, at = new Date(observedAt).toISOString(), known = failed.get(key);
-        if (!known || Date.parse(at) > Date.parse(known.at)) failed.set(key, {name, at, revision: on});
+      for (const {name, observedAt, status, revision: readOn} of reported) {
+        const on = readOn ?? revision, key = `${on} ${checkNameKey(name)}`, at = new Date(observedAt).toISOString(), known = failed.get(key);
+        // Once a run was reported, the check runs on that commit, whatever a later report says.
+        const noRun = (NOT_A_RUN as readonly string[]).includes(status ?? '') && known?.ran !== true;
+        if (!known || Date.parse(at) > Date.parse(known.at)) failed.set(key, {name, at, revision: on, ran: !noRun});
+        else if (!noRun) known.ran = true;
       }
     }
     if (!failed.size) return [];
     const target = FinishTarget.parse(item.finish_target);
     const bound = new Set((await this.earlierIntegrations(c, item)).map(x => x.integratedRevision));
+    // A report that was no run is also resolved when the check is settled as one its system does not run there.
+    const settled = [...failed.values()].some(f => !f.ran) ? (await this.checkGate(c, item)).settled : [];
+    for (const v of settled) for (const [key, f] of failed) if (!f.ran && f.revision === v.revision && checkNameKey(f.name) === checkNameKey(v.name)) failed.delete(key);
     for (const r of rows.filter(x => x.type === 'integrated')) {
       const d = r.detail as {turnId: string; integratedRevision: string};
       const turn = (await c.query<Row>('SELECT result FROM work_turns WHERE id=$1', [d.turnId])).rows[0];
@@ -1585,12 +1887,27 @@ export class WorkStore {
     }
     return [...seen.values()].slice(0, 8);
   }
+  /**
+   * The reviewed work a finish of the current pin already put on the target, or null (finish-recovery). The one place that
+   * says so, for the item's card, its finish and other views. Not once an attempt found that the target lost it.
+   */
+  private async alreadyIntegrated(c: PoolClient, item: Row) {
+    if (!item.finish_target || item.state === 'accepted') return null;
+    const integrated = await this.earlierIntegrations(c, item);
+    const done = onTarget({integrated, lost: Boolean(integrated[0]) && await this.targetLost(c, item, integrated[0]!.integratedRevision)});
+    return done && {target: FinishTarget.parse(item.finish_target), ...done};
+  }
+  /** Whether an attempt reported the target without this integration after it was last recorded there. */
+  private async targetLost(c: PoolClient, item: Row, revision: string) {
+    return Boolean((await c.query(`SELECT 1 FROM work_events e WHERE e.work_item_id=$1 AND e.type='finish_problem' AND e.detail->>'kind'='stale_target'
+      AND e.created_at > (SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND detail->>'integratedRevision'=$2 AND type IN ('integrated','integration_reported','finish_problem')) LIMIT 1`, [item.id, revision])).rowCount);
+  }
   /** The finish context for a connector: the spec, and with `finish-recovery` earlier integrations and attempts. */
   private async finishContext(c: PoolClient, item: Row, features: string[]) {
     const {integrated, ...spec} = await this.finishSpec(c, item);
-    const {failedChecks, incomplete, ...plain} = spec;
+    const {failedChecks, incomplete, lost, ...plain} = spec;
     // Every failure stays enforced on the server; the task carries as many as one result can read, oldest commit first.
-    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], failedChecks: (failedChecks ?? []).slice(0, FINISH_EXTERNAL_CHECKS_MAX), ...incomplete ? {incomplete: clip(incomplete, 1000)} : {}, attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
+    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], failedChecks: (failedChecks ?? []).slice(0, FINISH_EXTERNAL_CHECKS_MAX).map(({ran, ...f}) => features.includes('check-applicability') && ran === false ? {...f, ran} : f), ...incomplete ? {incomplete: clip(incomplete, 1000)} : {}, ...lost && features.includes('check-applicability') ? {lost} : {}, attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
   }
   /** Why a participant cannot carry out a finish with a target, or null (Q2): it must be an agent of the room whose connector reports integrations. */
   private async finishIneligible(c: PoolClient, roomId: string, participantId: string) {
@@ -1618,7 +1935,7 @@ export class WorkStore {
     if (note) await this.postNote(c, item, note);
     // A sign-in request ends with the item, also one its turn recorded before the turn completed (tool-sign-in).
     await this.endSignIn(c, item, 'cancelled');
-    await this.set(c, item, {state: 'stopped', pending: null, next_turn: null});
+    await this.set(c, item, {state: 'stopped', pending: null, next_turn: null}, note);
   }
   /** Every acceptance criterion is met by the latest verdicts (or the item has none). */
   private allMet(item: Row) {
@@ -1678,11 +1995,11 @@ export class WorkStore {
   private async auto(c: PoolClient, item: Row, type: string, text: string) {
     await this.event(c, item, type);
     await this.delegated(c, item, type === 'lead_settled' ? 'planLead' : 'milestones', {description: text, readOnly: true});
-    await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
+    await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
   }
-  private async postNote(c: PoolClient, item: Row, note: string) {
-    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
-    await this.event(c, item, 'note', {note, messageId: message.id}, stamp());
+  private async postNote(c: PoolClient, item: Row, note: string, sentBack = false) {
+    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item ${await this.named(c, item)}:\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
+    await this.event(c, item, 'note', {note, messageId: message.id, ...sentBack ? {sentBack} : {}}, stamp());
   }
   async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
     return this.store.transaction(async c => {
@@ -1733,12 +2050,14 @@ export class WorkStore {
       // The plan's other running turns keep the time they were given.
       const plan = await this.plans.allowanceFor(c, item.id);
       const planLeft = plan ? plan.secondsLeft - await this.plans.committedSeconds(c, plan.plan, run.id) : Infinity;
-      const ceiling = Math.min(now + Math.min(limits.seconds - used.seconds, planLeft) * 1000, (run.started_at as Date).getTime() + TURN_SECONDS_MAXIMUM * 1000);
+      const resume = Math.max(now, (run.step_pause_until as Date | null)?.getTime() ?? now);
+      const wait = Number(run.step_wait_ms) + (run.step_paused_at ? (run.step_pause_until as Date).getTime() - (run.step_paused_at as Date).getTime() : 0);
+      const ceiling = Math.min(resume + Math.min(limits.seconds - used.seconds, planLeft) * 1000, (run.started_at as Date).getTime() + wait + TURN_SECONDS_MAXIMUM * 1000);
       const next = Math.min(current + minutes * 60000, ceiling);
       if (next < current + 60000) throw new DomainError('work_allowance_used_up', 409);
       await c.query("UPDATE runs SET deadline_at=$2,deadline_reason='run_timeout' WHERE id=$1", [run.id, new Date(next)]);
       await this.event(c, item, 'turn_extended', {runId: run.id, from: new Date(current).toISOString(), to: new Date(next).toISOString()});
-      await this.store.append(c, String(item.room_id), 'system', 'Work item', `The owner gave @${String(run.handle)}'s turn on "${String(item.title)}" ${Math.round((next - current) / 60000)} more minutes.`, {destination: {kind: 'item', id: String(item.id)}});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `The owner gave @${String(run.handle)}'s turn on ${await this.named(c, item)} ${Math.round((next - current) / 60000)} more minutes.`, {destination: {kind: 'item', id: String(item.id)}});
     });
   }
   /**
@@ -1757,7 +2076,7 @@ export class WorkStore {
       if (Number((await c.query<{n: number}>('SELECT count(*)::int AS n FROM run_guidance WHERE run_id=$1', [run.id])).rows[0]!.n) >= GUIDANCE_LIMIT) throw new DomainError('guidance_limit_reached', 409);
       const row = (await c.query<Row>('INSERT INTO run_guidance(owner_id,run_id,work_item_id,text,assistant) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.store.ownerId, run.id, item.id, text, stamp()])).rows[0]!;
       // The room keeps it as the owner's message, so it is in the item's history and later turns' context.
-      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`, {about: {kind: 'item', id: String(item.id)}});
+      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item ${await this.named(c, item)}:\n\n${text}`, {about: {kind: 'item', id: String(item.id)}});
       await this.event(c, item, 'guidance', {runId: run.id, guidanceId: row.id, messageId: message.id}, stamp());
       made = GuidanceView.parse({...actorOf(row), id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });
@@ -1885,8 +2204,13 @@ export class WorkStore {
     const c = this.store.pool;
     const row = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 AND owner_id=$2', [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
-    const turns = (await c.query<Row>(`SELECT w.*,report.* FROM work_turns w LEFT JOIN LATERAL (${turnReportSql}) report
-      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: historyResult(t.result as TurnResultInput | null), reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null}));
+    const asked = await turnSteps(c, id);
+    const turns = (await c.query<Row>(`SELECT w.*,report.*,release.* FROM work_turns w
+      LEFT JOIN LATERAL (SELECT o.display_name AS actor,e.resolution AS reason_text FROM task_attempts a
+        JOIN runs q ON q.chain_id=a.chain_id JOIN execution_allocations e ON e.run_id=q.id JOIN owners o ON o.id=e.resolved_by
+        WHERE a.task_id=w.task_id ORDER BY e.released_at DESC LIMIT 1) release ON true
+      LEFT JOIN LATERAL (${turnReportSql}) report
+      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({...t.actor && !assistant() ? {holdResolution: {actor: t.actor, reason: t.reason_text}} : {}, failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: historyResult(t.result as TurnResultInput | null), reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null, stepRequests: asked.get(String(t.id)) ?? []}));
     const events = (await c.query<Row>(`SELECT * FROM (
       (SELECT * FROM work_events WHERE work_item_id=$1 AND type NOT IN ('delegated','delegation_undone') ORDER BY created_at,id LIMIT 500)
       UNION ALL SELECT * FROM work_events WHERE work_item_id=$1 AND type IN ('delegated','delegation_undone')

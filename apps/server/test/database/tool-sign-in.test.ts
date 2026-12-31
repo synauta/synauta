@@ -8,6 +8,7 @@ import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { StepApprovals } from '../../src/step-approvals.js';
 import { RunnerStore } from '../../src/runner-store.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -277,4 +278,107 @@ it('refuses another owner and reports a failed renewal without the old material'
   expect(failed.item.pending?.detail).toContain('Provider unavailable');
   expect(failed.item.signIn).toBeNull();
   expect(JSON.stringify(failed)).not.toMatch(/WXYZ-1234|github.com\/login\/device/);
+});
+
+it('refuses links in other results during issuance and accepts a correction in the same turn', async () => {
+  const {a, item} = await setup([...FEATURES, 'sign-in-on-open']);
+  await turn((await claim(a.executionTarget))!, {type: 'sign_in', signIn: {flow: 'link', tool: 'Example', instructions: '', deferred: true}});
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  await store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'renew'});
+  const w = (await claim(a.executionTarget))!;
+  const url = 'https://login.example.com/synthetic-marker';
+  const leaks: TurnResultInput[] = [
+    {type: 'blocked', reason: 'Failed at ' + url, needed: 'Retry.'},
+    {type: 'question', question: 'Open ' + url + '?', options: []},
+    {type: 'ready_for_review', summary: url, checks: '', outputs: []},
+    {type: 'blocked', reason: 'Failed.', needed: 'Retry.', briefing: {done: 'Started.', problems: url, decision: 'Retry?', next: 'Wait.'}},
+    {type: 'ready_for_review', summary: 'Finished.', checks: '', outputs: [{kind: 'link', url, label: 'Page'}]},
+  ];
+  for (const result of leaks) {
+    await expect(submit(w, result)).rejects.toMatchObject({code: 'sign_in_invalid'});
+    const messages = await pool.query('SELECT body FROM messages WHERE room_id=$1', [item.roomId]);
+    for (const surface of [await store.work.get(item.id), messages.rows, await store.exportSnapshot(item.roomId)])
+      expect(JSON.stringify(surface).includes('synthetic-marker')).toBe(false);
+  }
+  await turn(w, {type: 'blocked', reason: 'Sign-in failed.', needed: 'Retry.'});
+});
+
+it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal link off public surfaces and erases it on %s', async outcome => {
+  const {a, item} = await setup([...FEATURES, 'sign-in-on-open', 'step-approvals']);
+  const base = {flow: 'link', tool: 'Example', instructions: ''} as const;
+  const read = async () => (await store.work.get(item.id)).item.signIn!;
+  await turn((await claim(a.executionTarget))!, {type: 'sign_in', signIn: {...base, deferred: true}});
+  await store.work.decide(item.id, 'answer', '', [], {requestId: (await read()).requestId, outcome: 'renew'});
+  const url = 'https://login.example.com/approval-private-marker?code=true&token_usage=remote&id_token_add_organizations=true&state=' + 'a'.repeat(4096);
+  const issue = (url: string): TurnResultInput => ({type: 'sign_in', signIn: {...base, url, expiresAt: inMinutes(15), account: 'Team', remaining: 1, choice: 'Select Work.'}});
+  const w = (await claim(a.executionTarget))!;
+  const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
+  try {
+    // A legacy connector sends the raw result before submitting it, cut at the wire limit.
+    const approvals = new StepApprovals(runners);
+    const step = await approvals.request(a.executionTarget.slice(7), w.lease.runId, {
+      fencingToken:w.lease.fencingToken, requestKey:randomUUID(), title:('submit_turn_result '+url).slice(0,300),
+      detail:JSON.stringify({arguments:JSON.stringify({result:issue(url)})}).slice(0,4000),
+      options:[{optionId:'once', name:'Allow once', kind:'allow_once'}],
+    });
+    const pending = await approvals.pending(item.roomId);
+    expect(JSON.stringify(pending).includes('approval-private-marker')).toBe(false);
+    expect(pending[0]).toMatchObject({title:expect.stringContaining('submit_turn_result'),detail:expect.stringContaining('Example')});
+    await approvals.decide(step.id,'once');
+    await expect(submit(w, issue(url + '&access_token=sample'))).rejects.toMatchObject({code: 'sign_in_invalid'});
+    await submit(w, issue(url));
+    await runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'succeeded', text: url}));
+    const {requestId} = await read();
+    const other = new ProtocolRoomStore(pool, randomUUID());
+    await expect(other.work.openLink(item.id, requestId)).rejects.toMatchObject({code: 'work_item_not_found'});
+    const open = () => store.work.openLink(item.id, requestId);
+    expect((await open()).url === url).toBe(true);
+    const {cardFor, advisorContext} = await import('../../src/advisor-context.js');
+    const card = await store.transaction(c => cardFor(store, c, item.roomId, {kind: 'item', id: item.id}));
+    const clean = (v: unknown) => expect(JSON.stringify(v).includes('approval-private-marker')).toBe(false);
+    clean(advisorContext(card!, []));
+    clean(advisorContext(card!, [], 'explain'));
+    clean(await store.work.get(item.id));
+    clean(await store.exportSnapshot(item.roomId));
+    clean(await storedSignIns(item.id));
+    clean((await pool.query('SELECT payload FROM run_events WHERE run_id=$1', [w.lease.runId])).rows);
+    clean((await pool.query('SELECT * FROM notification_deliveries WHERE owner_id=$1', [store.ownerId])).rows);
+    if (outcome === 'expiry') {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60000);
+      try {
+        await expect(open()).rejects.toMatchObject({code: 'sign_in_expired'});
+        expect((await read()).expired).toBe(true);
+        await expect(store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_expired'});
+      } finally { clock.mockRestore(); }
+      // Even rolling back the clock cannot recover the discarded entry.
+      await expect(open()).rejects.toMatchObject({code: 'sign_in_expired'});
+      return;
+    }
+    const answer = () => store.work.decide(item.id, 'answer', '', [], {requestId, outcome});
+    await Promise.all([answer(), answer()]);
+    await expect(open()).rejects.toMatchObject({code: 'sign_in_ended'});
+    expect((await import('../../src/personal-links.js')).currentLink(requestId) === undefined).toBe(true);
+    const next = (await claim(a.executionTarget))!;
+    clean(next);
+    if (outcome === 'renew') {
+      await turn(next, issue(url.replace('approval-private-marker', 'replacement')));
+      await expect(open()).rejects.toMatchObject({code: 'sign_in_ended'});
+      await expect(answer()).rejects.toMatchObject({code: 'sign_in_superseded'});
+      const current = (await read()).requestId;
+      expect((await store.work.openLink(item.id, current)).url.includes('replacement')).toBe(true);
+      await store.work.decide(item.id, 'answer', '', [], {requestId: current, outcome: 'declined'});
+    }
+    clean(await store.exportSnapshot(item.roomId));
+    clean(await store.work.get(item.id));
+    if (outcome === 'completed') {
+      // Look for the marker across all application tables, without printing any row.
+      const tables = await pool.query<{name:string}>("SELECT quote_ident(tablename) AS name FROM pg_tables WHERE schemaname='public'");
+      for (const {name} of tables.rows) {
+        const found = await pool.query(`SELECT 1 FROM public.${name} t WHERE to_jsonb(t)::text LIKE '%approval-private-marker%' LIMIT 1`);
+        expect(found.rowCount, name).toBe(0);
+      }
+    }
+    clean((await pool.query('SELECT * FROM step_approvals WHERE id=$1',[step.id])).rows);
+    for (const log of logs) clean(log.mock.calls);
+  } finally { for (const log of logs) log.mockRestore(); }
 });

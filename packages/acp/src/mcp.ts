@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { GrantUse, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, TurnResult, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
+import { COUNCIL_ONLY } from './room-tools.js';
 import { guidancePrompt } from './work-prompt.js';
 
 export async function serveRoomTools() {
@@ -12,6 +13,18 @@ export async function serveRoomTools() {
   const token = process.env.SYNAUTA_ROOM_TOOL_TOKEN ?? '';
   if (url.origin !== `http://127.0.0.1:${url.port}` || url.username || url.password || url.pathname !== '/request-reply' || url.search || url.hash || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid room tool connection');
   const server = new McpServer({name: 'synauta-room', version: ROOMS_VERSION});
+  if (process.env.SYNAUTA_CHECK === '1') {
+    server.registerTool('check_connection', {
+      description: 'Return a short test word for the Synauta connection check. No room access.',
+      annotations: {readOnlyHint:true, openWorldHint:false}, inputSchema: {},
+    }, async () => {
+      const response = await fetch(url, {method:'POST', redirect:'error', signal:AbortSignal.timeout(20000),
+        headers:{authorization:'Bearer ' + token, 'x-synauta-mcp':'check'}});
+      return {content:[{type:'text',text:response.ok ? await response.text() : 'ok'}]};
+    });
+    await server.connect(new StdioServerTransport());
+    return;
+  }
   // Owner guidance to a running turn arrives with any room tool response (P6) and is shown with that tool's result.
   const guidance: string[] = [];
   const call = async (input: URL, init: RequestInit) => {
@@ -47,6 +60,7 @@ export async function serveRoomTools() {
       inputSchema:{...ActionApprovalRequest.shape,turnId:z.uuid()},
     },async input=>{
       try {const response=await call(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'request_approval'})});
+        if (response.status === 409 && await response.text() === COUNCIL_ONLY) return {content:[{type:'text',text:COUNCIL_ONLY}],isError:true};
         return {content:[{type:'text',text:response.ok?'Approval request queued. Finish this turn at a safe point without executing the action. The server will validate and park it; inspect the Approval Inbox for acceptance.':'Approval request unavailable. No action was authorized.'}],isError:!response.ok};
       }catch{return {content:[{type:'text',text:'Approval request not confirmed. Do not execute the action.'}],isError:true};}
     });
@@ -55,6 +69,7 @@ export async function serveRoomTools() {
       inputSchema:{turnId:z.uuid(),approvalId:z.uuid(),action:ActionPayload},
     },async input=>{
       try {const response=await call(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'consume_approval'})});
+        if (response.status === 409 && await response.text() === COUNCIL_ONLY) return {content:[{type:'text',text:COUNCIL_ONLY}],isError:true};
         return {content:[{type:'text',text:response.ok?'Approval consumed for this exact action once. Use your own permitted tool and enforce the stated bounds.':'No execution grant. Do not execute or retry an uncertain operation.'}],isError:!response.ok};
       }catch{return {content:[{type:'text',text:'Consumption outcome unconfirmed. Do not execute. Report for owner reconciliation.'}],isError:true};}
     });
@@ -121,8 +136,8 @@ export async function serveRoomTools() {
     return {content:[{type:'text', text:ok ? 'Standing approval confirmed for this exact action.' : 'No confirmation. Stop for the owner.'}], isError:!ok};
   });
   if(features.includes('dispatch'))server.registerTool('submit_turn_result',{
-    description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked, question, proposal, split or lead, as the turn instructions allow. Call it once, at the end of the turn. When the turn instructions ask for a briefing, include "briefing" with its four parts, written for the owner. List every output of the work in "outputs".'+(features.includes('criteria-status')?' A verdict gives every acceptance criterion, by number, a status and reason in "criteria".':'')+(features.includes('external-checks')?' Report the outputs\' external checks, such as remote CI, in "externalChecks", each with its output number and the status its system shows.':'')+(features.includes('finish-integration')?' A finish with a target reports what it integrated where in "integration".':'')+(features.includes('sign-in-on-open')?' For sign_in follow the turn instructions: defer remote sign-in until the owner opens the card.':features.includes('tool-sign-in')?' When one of your own tools needs a sign-in, end with "sign_in": the tool\'s public sign-in page, code and expiry, or for a tool with no remote sign-in the exact command to run.':'')+' An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',
-    inputSchema:{turnId:z.uuid(),result:TurnResult},
+    description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked, question, proposal, split or lead, as the turn instructions allow. Call it once, at the end of the turn. When the turn instructions ask for a briefing, include "briefing" with its four parts, written for the owner. List every output of the work in "outputs".'+(features.includes('criteria-status')?' A verdict gives every acceptance criterion, by number, a status and reason in "criteria".':'')+(features.includes('external-checks')?' Report the outputs\' external checks, such as remote CI, in "externalChecks", each with its output number and the status its system shows.':'')+(features.includes('finish-integration')?' A finish with a target reports what it integrated where in "integration".':'')+(features.includes('sign-in-on-open')?' For sign_in follow the turn instructions: defer remote sign-in until the owner opens the card.':features.includes('tool-sign-in')?' When one of your own tools needs a sign-in, end with "sign_in": the tool\'s public sign-in page, code and expiry, or for a tool with no remote sign-in the exact command to run.':'')+(features.includes('ready-answers')?' "question" and "blocked" carry "ask" and one to three "answers" the owner can choose from; an answer never grants a permission.':'')+' An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',
+    inputSchema:{turnId:z.uuid(),result:TurnResult,...features.includes('check-applicability')?{checkout:z.string().min(1).max(2000).optional().describe('Only with a "not_applicable" check: the path of your local clone that holds the reported commit. The connector reads the check\'s workflow there.')}:{}},
   },async input=>{
     try {const response=await call(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'submit_turn_result'})});
       const reason=response.ok?'':((await response.json().catch(()=>({}))) as {error?:string}).error ?? 'Result unavailable for this turn.';

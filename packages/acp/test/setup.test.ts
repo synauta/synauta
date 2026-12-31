@@ -254,6 +254,13 @@ it.each(['SIGTERM','SIGHUP'] as const)('cleans up detached ACP children on %s du
     await expect.poll(()=>{try{process.kill(pid,0);return true;}catch{return false;}}).toBe(false);
   } finally {child.kill('SIGKILL');if(pid)try{process.kill(-pid,'SIGKILL');}catch{/* Already stopped. */}}
 });
+it('says on Windows what to do instead, also in a terminal that is not interactive',async()=>{
+  const {setupAcp}=await import('../dist/setup.js');
+  const real=Object.getOwnPropertyDescriptor(process,'platform')!;
+  Object.defineProperty(process,'platform',{...real,value:'win32'});
+  try {await expect(setupAcp({server:'https://example.invalid'})).rejects.toThrow(/not directly on Windows.*WSL2.*agent-setup\.md#windows/);}
+  finally {Object.defineProperty(process,'platform',real);}
+});
 it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on %s while waiting for input',async signal=>{
   const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
   const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
@@ -372,7 +379,7 @@ it('keeps shared duplicates and separate folders through approval, restart, exte
   vi.stubEnv('SYNAUTA_HOME',root);
   const info=vi.spyOn(console,'info').mockImplementation(()=>{});
   try {
-    const found=await detectAgents(root,async name=>name==='hermes'?null:process.execPath,root);
+    const found=await detectAgents(root,async name=>name==='hermes'||name==='grok'?null:process.execPath,root);
     const ask=answers({'Connect which':'2,2,2,1,3','studio-codex-3:':'own','studio-claude:':'own','studio-custom:':'own','ACP program':process.execPath,'Name':'studio-custom','State folder':'PROGRAM_STATE'});
     const selected=await chooseAgents(ask,'studio',root,found);
     expect(selected.slice(0,2).map(a=>a.config.env)).toEqual([undefined,undefined]);
@@ -397,7 +404,7 @@ it('keeps shared duplicates and separate folders through approval, restart, exte
     });
     const prior=loadAcpConfig(file!);
     const output:string[]=[];
-    await checkReplies(prior,{probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,{timeoutMs:1000,print:line=>output.push(line)});
+    await checkReplies(prior,{saveAdviceCheck:async()=>{},probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,{timeoutMs:1000,print:line=>output.push(line)});
     expect(output.join(' ')).toContain('studio-codex-3 with CODEX_HOME');
     expect(output.join(' ')).not.toContain(root);
     const saved=savedAgents(prior,'studio');

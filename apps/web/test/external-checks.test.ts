@@ -4,17 +4,17 @@ import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkItem } from '@synauta/contracts';
-import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, hiddenChecksText, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
+import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, checksSummary, hiddenChecksText, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
 
 const PR = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
 const at = '2026-12-19T10:00:00Z';
 const row = (name: string, status: CheckRow['status'], over: Partial<CheckRow> = {}): CheckRow => ({name, status, observedAt: at, ...over});
 
-it('shows each of the five statuses with its name, link, commit and when it was read', () => {
-  expect(CHECK_STATUS).toEqual({failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'});
+it('shows each status with its name, link, commit and when it was read', () => {
+  expect(CHECK_STATUS).toEqual({failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', not_applicable: 'Does not run here', passing: 'Passing'});
   const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [
     row('test (linux)', 'failing', {system: 'GitHub Actions', url: 'https://example.com/runs/3', revision: 'abcdef1234', summary: 'Two tests failed.', reportedBy: 'reviewer', current: true}),
-    row('test (macos)', 'pending'), row('deploy', 'cancelled'), row('CLA', 'unavailable', {summary: 'No access to the check.'}), row('lint', 'passing')]}));
+    row('test (macos)', 'pending'), row('deploy', 'cancelled'), row('CLA', 'unavailable', {summary: 'No access to the check.'}), row('preflight', 'not_applicable'), row('lint', 'passing')]}));
   for (const s of Object.keys(CHECK_STATUS)) expect(html).toContain(`<span class="check-status ${s}">${CHECK_STATUS[s as CheckRow['status']]}</span>`);
   expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer" class="button">Open check · test (linux)</a>');
   expect(html).toContain('<code>abcdef1234</code>');
@@ -22,8 +22,26 @@ it('shows each of the five statuses with its name, link, commit and when it was 
   expect(html).toContain('by the reviewer');
   expect(html).toContain('Two tests failed.');
   expect(html).toContain('No access to the check.');
-  expect(html).toContain('Checks: 1 failing, 1 unavailable, 1 pending, 1 cancelled, 1 passing');
+  expect(html).toContain('Checks: 1 failing, 1 unavailable, 1 pending, 1 cancelled, 1 does not run here, 1 passing');
   expect(html).not.toContain('Stale');
+  // What passed or does not run here is folded.
+  const [open, folded] = html.split('<details>');
+  expect(open).toContain('CLA'); expect(open).not.toContain('lint'); expect(folded).toContain('<summary>Show 2 other checks</summary>'); expect(folded).toContain('preflight');
+});
+
+it('says in one sentence that all checks passed, and folds them with the results that no longer count', () => {
+  const replaced = {current: false, supersededBy: {status: 'passing' as const, observedAt: at, reportedBy: 'maker' as const, round: 2}, staleReason: 'It ran on an earlier commit.'};
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [row('build', 'passing', {current: true}), row('lint', 'passing', {current: true, supersedes: {status: 'passing', observedAt: at, reportedBy: 'reviewer', round: 1}}), row('build', 'failing', replaced)]}));
+  expect(html).toMatch(/^<div class="external-checks"><small class="muted">All 2 checks passed<\/small><details><summary>Show 2 checks and 1 earlier result<\/summary>/);
+  expect(html).not.toContain('Replaces the'); expect(html).not.toContain('It ran on an earlier commit.');
+  expect(checksSummary([row('build', 'failing', replaced)])).toBe('No check result for this version');
+});
+
+it('names a blocking check once on a card that lists it above', () => {
+  const checks = [row('CLA', 'unavailable', {current: true, blocking: true}), row('test', 'passing', {current: false, blocking: true}), row('lint', 'passing', {current: true})];
+  const open = (blockingListed: boolean) => renderToStaticMarkup(createElement(ExternalChecks, {checks, blockingListed})).split('<details>')[0]!;
+  expect(open(false)).toContain('CLA'); expect(open(false)).toContain('test'); expect(open(false)).not.toContain('lint');
+  expect(open(true)).toBe('<div class="external-checks"><small class="muted">Checks: 1 unavailable, 2 passing · 1 stale</small>');
 });
 
 it('marks stale reports with the reason, and links only web addresses', () => {
@@ -128,4 +146,17 @@ it('puts each commit\'s checks under that commit only', () => {
   expect(html.indexOf('Failing')).toBeLessThan(html.indexOf('bbbbbbb'));
   expect(html.match(/check-status failing/g)).toHaveLength(1);
   expect(html.match(/check-status passing/g)).toHaveLength(1);
+});
+
+it('says why a check that does not run after a merge no longer blocks, on the check and in the history', async () => {
+  const {SettledChecks} = await import('../src/work.js');
+  const A = 'a'.repeat(40), C = 'c'.repeat(40), applicability = {workflow: '.github/workflows/checks.yml', blob: 'd'.repeat(40), job: 'preflight', runsFor: ['pull_request' as const]};
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [row('preflight', 'not_applicable', {revision: C, applicability, settled: {reviewedRevision: A, system: 'GitHub Actions', observedAt: at, reportedBy: 'reviewer', round: 1, turnId: 't1'}})]}));
+  expect(html).toContain('Does not run here');
+  expect(html).toContain('Settled without asking you');
+  expect(html).toContain('The job preflight in <code>.github/workflows/checks.yml</code> at that commit runs only for: pull_request.');
+  const events = [{id: 'e1', type: 'checks_settled', createdAt: at, detail: {checks: [{name: 'preflight', system: 'GitHub Actions', integratedRevision: C, reviewedRevision: A, observedAt: at, reportedBy: 'reviewer', ...applicability}]}}];
+  const history = renderToStaticMarkup(createElement(SettledChecks, {events}));
+  expect(history).toContain('Checks settled after the merge');
+  expect(history).toContain(`preflight (GitHub Actions) does not run on the merged commit <code>${C.slice(0, 12)}</code>. It passed on the reviewed commit <code>${A.slice(0, 12)}</code>`);
 });

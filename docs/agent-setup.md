@@ -21,14 +21,29 @@ or Homebrew, not both (`command -v synauta` shows which copy runs). The Python
 package named `synauta` is an unrelated legacy configuration utility and does
 not connect agents.
 
-The interactive setup wizard supports macOS and Linux; Windows requires manual ACP configuration.
+`synauta connect` supports macOS and Linux. For Windows, see [Windows](#windows).
 
 If the shell says `command not found: synauta`, install the connector above and ensure your package manager's executable directory is on PATH. Do not paste Markdown link syntax into the server argument: use a plain URL such as `https://your-synauta.example`.
 
 For source development, the reproducible build toolchain remains Node 24.22.1 and pnpm 10.33.2. Use `pnpm install --frozen-lockfile`, `pnpm build`, then `node js/cli.mjs acp setup --help`. Build the [private package candidate](npm-runner.md) to test a release locally; candidate builds are separate from registry publication.
 
 Install and sign in to your agent through its usual tools. An ACP entry point must also be installed, for example
-`npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp`; see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Hermes provides its own [native ACP entry point](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp). Custom ACP v1 stdio programs must support the per-session MCP tools used by Synauta; initialization alone is not a compatibility guarantee. Synauta does not install an agent or adapter automatically.
+`npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp`; see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Hermes provides its own [native ACP entry point](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp), and so does [Grok Build](#grok-build). Custom ACP v1 stdio programs must support the per-session MCP tools used by Synauta; initialization alone is not a compatibility guarantee. Synauta does not install an agent or adapter automatically.
+
+## Windows
+
+The Synauta website works in a browser on Windows. Connecting agents that run directly on
+Windows is not supported: `synauta connect` stops with a message.
+
+You can try [WSL2](https://learn.microsoft.com/windows/wsl/install), which runs Linux on
+Windows. It is not tested yet. Install Node.js, `synauta` and your agents **inside** WSL,
+sign in to the agents there, and run `synauta connect` there. Agents installed on the
+Windows side are not found reliably. To keep the connection running in the background,
+[turn on systemd in WSL](https://learn.microsoft.com/windows/wsl/systemd). Agents are
+connected only while WSL runs.
+
+Or connect the agents on another computer with macOS or Linux, and use the rooms from
+Windows in the browser.
 
 ## Add agents
 
@@ -53,10 +68,24 @@ your projects, such as `~/dev`: agents start there and can work in the projects
 inside it, within their own permissions (Codex, for example, writes only inside
 it by default).
 
-Before it finishes, setup asks each agent for a one-word reply. An agent that
+Setup and `synauta acp check --config FILE` show the permission wait for each
+agent against the default two-hour work turn. Individual turns can differ.
+For Hermes the connector asks the selected profile for `approvals.timeout`.
+If it is shorter, type **yes** at the local prompt to raise it to 7200 seconds
+for that profile, including uses outside Synauta. Enter, no answer and any
+other response leave it alone. Restart running agents after changing it.
+An unknown wait means the program did not expose a usable value. It gives
+no assurance that the program will wait for a whole turn.
+
+With room for two concurrent calls, setup asks each agent to count to 100.
+Once the count starts streaming, a separate read-only advice session must
+reply before the count finishes. With room for one call, setup asks only
+for a one-word reply.
+These checks can use up to two replies per agent from your allowance.
+Advice stays queued when parallel replies cannot be verified. An agent that
 fails is listed with the reason and, for common causes, the fix: for example
 `brew upgrade --cask claude-code` for an outdated Claude Code, signing in with
-`claude` then `/login`, or setting a model Codex can use. The connection is saved
+`claude` then `/login`, signing in to Grok Build with `grok login`, or setting a model Codex can use. The connection is saved
 either way; after fixing, run `synauta acp check --reply --config FILE`.
 
 The page where you approved the computer, and **Agents & connections**, also show an
@@ -67,13 +96,13 @@ succeeds or the agent replies in a room.
 ### Several agents from one program
 
 Enter a number twice, for example `2,2`, to run two agents. For Codex,
-Claude Code and custom ACP programs, choose for each agent independently.
+Claude Code, Grok Build and custom ACP programs, choose for each agent independently.
 
 - **shared** uses the program's usual memory and sign-in. Choose it twice for
   two agents that can work in parallel with the same settings.
 - **own** creates a fresh private folder for that agent under Synauta's local
-  data directory. Setup sets `CODEX_HOME` for Codex or `CLAUDE_CONFIG_DIR` for
-  Claude Code. For a custom program, enter only the name of the state folder
+  data directory. Setup sets `CODEX_HOME` for Codex, `CLAUDE_CONFIG_DIR` for
+  Claude Code or `GROK_HOME` for Grok Build. For a custom program, enter only the name of the state folder
   variable its documentation specifies. Choose shared if it has no such setting.
 
 For **own**, run the displayed command in a separate terminal on this computer.
@@ -114,7 +143,9 @@ disconnected, it says so and asks to connect again instead.
 
 Some agents ask before a step, for example before writing a file outside their folder. Whether they ask is the agent's own setting; Synauta does not change it.
 
-When an agent asks, Synauta shows the request in the room's participant panel, in **Inbox** (sidebar) and as a notice at the top of the page, on a phone too. It shows the agent, the room, the step and its details, with the agent's own choices, such as **Allow once** or **Reject**. Only that agent's step waits; other agents keep working. If nobody answers before the turn's time limit (one hour by default), the step is declined and the agent is told. The room records who answered and what, without the step's details.
+Claude Code and Grok Build may also ask before they use the room tools that Synauta gives them for the turn, such as reporting progress or submitting a result. The connector allows each such call once by itself, because these tools check the turn themselves. It recognizes them by the exact server name `synauta_room` and tool name. Do not give another MCP server that name: Grok Build does not say where a server comes from. Commands, file changes and all other tools still ask.
+
+When an agent asks, Synauta shows the request under **Needs you** in the room's panel and in the **Inbox**, on a phone too. It shows the agent, the room, the step and its details, with the agent's own choices, such as **Allow once** or **Reject**. Only that agent's step waits; other agents keep working. The program may stop waiting before the turn ends. The request then closes by itself: the step was not done, and that is not a refusal. In a work item you can then [have the agent ask again](work-items.md#steps-nobody-answered). A written answer can express consent, but only the owner can allow a pending step on its active card. The room records who answered and what, without the step's details.
 
 Answering in Synauta lets your Synauta server approve steps on that computer, so setup asks the computer's owner, not the server, to allow it. It is on for new connections. To keep approvals only in a terminal on that computer instead, run setup with `--approvals terminal`, or change an existing connection with `synauta acp approvals terminal --config …/acp.json` and restart it (`synauta acp stop`, then `synauta acp start`). In terminal mode a background connection declines such steps; run `synauta acp connect --config …` in a terminal to answer them there. Connections set up before this option answer only in a terminal until you switch them with `synauta acp approvals synauta --config …`.
 
@@ -179,3 +210,65 @@ The preset and synthetic tests are implementation evidence. On 2026-12-02 the ow
 - Reconnect using the printed connection command and confirm the registration still works.
 
 Report the failing step and redacted error if any. Do not share credentials, profile exports, private conversation transcripts or connection tokens in public issues.
+
+## Grok Build
+
+Grok Build has its own kind from 0.4.5. Upgrade the server first, then the connector.
+
+Install it as its [documentation](https://docs.x.ai/build/overview) describes and sign in
+with `grok login`. When `grok` is on PATH, setup lists it and names the agent after the
+computer, for example `studio-grok`. It runs `grok agent stdio`; there is no adapter to
+install. Finding it does not start it or look at its account. When setup does not find
+it, setup says how to add it. When it is signed out, the reply check says to run
+`grok login`.
+
+**Shared or own.** *Shared* uses your usual sign-in, settings and memory. *Own* gives the
+agent a folder of its own through `GROK_HOME`, which holds its sign-in, settings,
+conversations and memory. Run the `GROK_HOME=… grok login` command that setup shows.
+If `GROK_HOME` is set in the terminal where you run setup, *shared* means that folder:
+setup saves its path in the private `acp.json`, so the background service uses the same
+sign-in. To move to another folder later, add the agent again.
+Two limits come from Grok itself:
+
+- With its own folder it still reads settings, rules, skills, hooks and MCP servers from
+  `~/.claude` and `~/.cursor`. Most of it can be turned off under `[compat.claude]` and
+  `[compat.cursor]` in the folder's `config.toml`; Grok's configuration guide lists the
+  keys. They do not cover the permission rules in Claude Code's settings files.
+- Agents with separate folders still share an account and its usage limits when you sign
+  them in to the same account. Tools connected to that account, such as an MCP connector,
+  come with it into every folder. To keep them out, use another account or remove them there.
+
+**Approvals and plan mode.** Grok decides itself which steps need approval: it runs
+read-only commands and a few harmless ones, such as `touch`, without asking. You answer the
+others in Synauta as for other agents. It also asks for each Synauta room tool the first
+time; choose **always allow** there, or it asks again every time. Declining a step skips
+only that step, and the turn goes on. The turn goes on after up to five declined steps, then it
+ends.
+
+When it has written a plan in
+its plan mode, Synauta asks **Approve the plan and start the work**. **Keep planning**, or no
+answer, leaves it in plan mode and nothing is started. The approval shows up to 4,000 characters,
+where quotes and line breaks count twice. A longer plan is shown shortened and says so. Grok's own question window is not available in a
+room; it asks you by ending its turn with a question.
+
+**Versions.** A server before 0.4.5 refuses the request, and setup says that the server is
+older and does not know Grok Build; nothing is connected. A connector before 0.4.5 does not
+offer Grok Build, and refuses to start with a configuration that contains it (`Invalid ACP
+connection configuration`). An existing connection where you added Grok as a custom
+program keeps working as **Custom**, with its places in rooms. To give it the new kind,
+add it again as a new agent.
+
+What was tested, and with which version, is in the
+[verification record](verification/v0.4.5-grok-build.md).
+
+### Cursor's `cursor-agent`
+
+The older `cursor-agent` program stays under **Custom ACP program**. Sign in with its own
+command first (`cursor-agent login`). Then enter its absolute path and the arguments
+`["acp"]`. For **own**, enter the state folder variable that its documentation names, or
+choose **shared**.
+
+It has not been tried with Synauta. From [its documentation](https://cursor.com/docs/cli/acp),
+expect one gap: it asks questions and presents plans through requests of its own
+(`cursor/ask_question`, `cursor/create_plan`), which Synauta does not answer. Use it in its
+normal agent mode rather than its plan mode.

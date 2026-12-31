@@ -65,11 +65,14 @@ export const stepApprovals = pgTable('step_approvals', {
   participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),runnerId:uuid('runner_id').notNull().references(()=>runners.id),
   fencingToken:integer('fencing_token').notNull(),requestKey:uuid('request_key').notNull(),
   title:text('title').notNull(),detail:text('detail').notNull(),options:jsonb('options').notNull(),
+  programExpiresAt:timestamp('program_expires_at',{withTimezone:true}),
   status:text('status').notNull().default('pending'),optionId:text('option_id'),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
   decidedAt:timestamp('decided_at',{withTimezone:true}),
+  /** When the owner chose "Do not allow" for a step that nobody had answered. */
+  refusedAt:timestamp('refused_at',{withTimezone:true}),
 },t=>[uniqueIndex('step_approval_key').on(t.runId,t.requestKey),index('step_approval_pending').on(t.ownerId,t.status),
-  check('step_approval_status',sql`${t.status} IN ('pending','selected','expired','cancelled')`)]);
+  check('step_approval_status',sql`${t.status} IN ('pending','selected','lapsed','expired','cancelled')`)]);
 export const approvalEvents = pgTable('approval_events', {
   id:uuid('id').defaultRandom().primaryKey(),approvalId:uuid('approval_id').notNull().references(()=>approvalRequests.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   action:text('action').notNull(),actorKind:text('actor_kind').notNull(),actorId:text('actor_id').notNull(),channel:text('channel').notNull(),detail:jsonb('detail').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
@@ -84,6 +87,7 @@ export const goalProgress = pgTable('goal_progress', {
 /** A workspace's optional link to a Contitext account; the token is encrypted at rest. */
 export const contitextLinks = pgTable('contitext_links', {
   ownerId: uuid('owner_id').primaryKey().references(() => owners.id, {onDelete: 'cascade'}),
+  connectionId: uuid('connection_id').defaultRandom().notNull().unique(),
   apiUrl: text('api_url').notNull(),
   account: text('account').notNull(),
   token: text('token').notNull(),
@@ -137,18 +141,28 @@ export const participantTemplates = pgTable('participant_templates', {
 }, t => [check('template_billing', sql`${t.billing} IN ('subscription','metered','own_hardware','unknown')`), check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   advisorId: uuid('advisor_id'),
+  /** The room's short code, the first part of every work code. The database gives both (migration 0073). */
+  code: text('code').default('').notNull(), nextRef: integer('next_ref').default(1).notNull(), nextPlanRef: integer('next_plan_ref').default(1).notNull(),
+  contitextConnection: uuid('contitext_connection'),
+  recordMilestones: boolean('record_milestones'),
+  contitextBinding: uuid('contitext_binding').defaultRandom().notNull(),
   /** v0.4.4: turns that may run at once when plan items are independent. */
   parallelItems: integer('parallel_items').default(3).notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
-  repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), rules: text('rules').notNull().default(''), rulesTemplate: text('rules_template'), briefingLanguage: text('briefing_language').notNull().default('en'),
+  repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), rules: text('rules').notNull().default(''), rulesTemplate: text('rules_template'), rulesTemplateVersion: integer('rules_template_version'), briefingLanguage: text('briefing_language').notNull().default('en'),
   // P10: minutes a decision that can be undone waits for the owner; null: every decision waits.
   standingGrants: jsonb('standing_grants').notNull().default([]),
   delegation: jsonb('delegation'),
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   decideAfterMinutes: integer('decide_after_minutes').default(240), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_parallel_items', sql`${t.parallelItems} BETWEEN 1 AND 6`), check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
+/** Every code a room has or had: a code keeps finding its room and is never given to another. */
+export const roomCodes = pgTable('room_codes', {
+  ownerId: uuid('owner_id').notNull().references(() => owners.id), code: text('code').notNull(),
+  roomId: uuid('room_id').notNull().references(() => rooms.id),
+}, t => [primaryKey({columns: [t.ownerId, t.code]}), check('room_codes_code', sql`${t.code} ~ '^[A-Z][A-Z0-9]{1,4}$'`)]);
 export const roomParticipants = pgTable('room_participants', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
   templateId: uuid('template_id').notNull().references(() => participantTemplates.id), handle: text('handle').notNull(), displayName: text('display_name').notNull(),
@@ -167,6 +181,9 @@ export const runs = pgTable('runs', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id), participantId: uuid('participant_id').notNull().references(() => roomParticipants.id),
   triggerMessageId: uuid('trigger_message_id').notNull().references(() => messages.id), chainId: uuid('chain_id').notNull(), parentRunId: uuid('parent_run_id'),
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
+  stepPausedAt: timestamp('step_paused_at', {withTimezone:true}),
+  stepPauseUntil: timestamp('step_pause_until', {withTimezone:true}),
+  stepWaitMs: numeric('step_wait_ms').default('0').notNull(),
   deadlineAt: timestamp('deadline_at', {withTimezone:true}), deadlineReason: text('deadline_reason'), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'), runnerFeatures: jsonb('runner_features').default([]).notNull(),
   contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'), workReport:jsonb('work_report'), workReportedAt:timestamp('work_reported_at',{withTimezone:true}),
   /** v0.4.4: a turn of an independent plan item, which may run beside the room's other turns. */
@@ -350,7 +367,10 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
 // v0.4 Dispatch. A work item carries one brief between roles by a built-in
 // playbook; each turn is one room task for one participant.
 export const workItems = pgTable('work_items', {
+  /** The part of the code after the room's: '23', or the plan's 'P2' for its planning and lead turns. */
+  ref: text('ref').default('').notNull(), questions: integer('questions').default(0).notNull(),
   decisionId: uuid('decision_id').defaultRandom().notNull(),
+  waitingSince: timestamp('waiting_since', {withTimezone:true}),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), brief: text('brief').notNull(),
   acceptance: jsonb('acceptance').default([]).notNull(), playbook: text('playbook').notNull(), playbookSnapshot: jsonb('playbook_snapshot').notNull(),
@@ -371,7 +391,7 @@ export const workItems = pgTable('work_items', {
   // Q2: the reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit; null until accepted.
   finishSources: jsonb('finish_sources'), finishRequiredChecks: jsonb('finish_required_checks'),
   assistant: jsonb('assistant'),
-}, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
+}, t => [index('work_items_room').on(t.roomId), index('work_items_ref').on(t.roomId, t.ref), index('work_items_owner_state').on(t.ownerId, t.state),
   check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
   check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan','lead')`),
   check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
@@ -393,7 +413,10 @@ export const workTurns = pgTable('work_turns', {
 // v0.4.1 work plans: a goal with proposed work items the owner selects and starts.
 // Selected items run one after another; each becomes an ordinary work item when it starts.
 export const workPlans = pgTable('work_plans', {
+  finalApproval: boolean('final_approval').default(false).notNull(),
+  ref: text('ref').default('').notNull(),
   decisionId: uuid('decision_id').defaultRandom().notNull(),
+  waitingSince: timestamp('waiting_since', {withTimezone:true}),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),
@@ -413,9 +436,11 @@ export const workPlans = pgTable('work_plans', {
   // The assistant that last changed it; `text` names the one that wrote the goal or the integration instruction.
   assistant: jsonb('assistant'),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
-}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
+}, t => [index('work_plans_room').on(t.roomId), uniqueIndex('work_plans_ref').on(t.roomId, t.ref), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
   check('work_plans_autonomy', sql`${t.autonomy} IN ('milestones','every_step')`)]);
 export const workPlanItems = pgTable('work_plan_items', {
+  /** Kept when the item moves, changes or runs again. */
+  ref: text('ref').default('').notNull(),
   id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
   position: integer('position').notNull(), spec: jsonb('spec').notNull(), selected: boolean('selected').default(false).notNull(),
   workItemId: uuid('work_item_id').unique().references(() => workItems.id), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
@@ -429,7 +454,7 @@ export const workPlanItems = pgTable('work_plan_items', {
   milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
   // The assistant that last changed it; `text` names the one that wrote its text. Both stay after later changes by the owner.
   assistant: jsonb('assistant'),
-}, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
+}, t => [index('work_plan_items_plan').on(t.planId, t.position), uniqueIndex('work_plan_items_ref').on(t.planId, t.ref), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
 // v0.4.1 (P6): the owner's guidance to a running turn, given to its agent without stopping it.
 export const runGuidance = pgTable('run_guidance', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
@@ -457,6 +482,7 @@ export const accessTokens = pgTable('access_tokens', {
   expiresAt: timestamp('expires_at', {withTimezone: true}), revokedAt: timestamp('revoked_at', {withTimezone: true}),
   // v0.4.4: the permissions of an assistant; its rooms are in access_token_rooms.
   startPlans: boolean('start_plans').default(false).notNull(), acceptWork: boolean('accept_work').default(false).notNull(),
+  createRooms: jsonb('create_rooms'),
   // The computer an assistant signed in on.
   computer: text('computer'),
 }, t => [index('access_tokens_owner').on(t.ownerId),
@@ -476,6 +502,7 @@ export const loginRequests = pgTable('login_requests', {
   // v0.4.4: what the approved token will be, chosen by the owner when approving.
   scope: text('scope').default('manage').notNull(), roomIds: jsonb('room_ids').default([]).notNull(),
   startPlans: boolean('start_plans').default(false).notNull(), acceptWork: boolean('accept_work').default(false).notNull(),
+  createRooms: jsonb('create_rooms'),
   computer: text('computer'),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('login_requests_expiry').on(t.expiresAt),
@@ -507,5 +534,90 @@ export const advisorThreads = pgTable('advisor_threads', {
   createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
   jobId: uuid('job_id'), runnerId: uuid('runner_id'), participantId: uuid('participant_id'),
   claimed: boolean('claimed').default(false).notNull(), deadline: timestamp('deadline',{withTimezone:true}),
+  // 'explain': the agent that asked explains its own card.
+  mode: text('mode').default('advice').notNull(),
 }, t => [index('advisor_target').on(t.roomId,t.kind,t.targetId), uniqueIndex('advisor_job').on(t.jobId),
   index('advisor_queue').on(t.runnerId).where(sql`${t.jobId} IS NOT NULL`)]);
+
+/** A claimed advice job while its connector may still run it. It counts toward capacity until the connector
+ * reports its end or it expires, also after the question was withdrawn, moved or decided. */
+export const adviceSessions = pgTable('advice_sessions', {
+  jobId: uuid('job_id').primaryKey(), runnerId: uuid('runner_id').notNull(), templateId: uuid('template_id').notNull(),
+  // Beside work, where setup confirmed it for the program; otherwise it holds the agent's work place.
+  parallel: boolean('parallel').notNull(),
+  expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(), endedAt: timestamp('ended_at',{withTimezone:true}),
+}, t => [index('advice_sessions_live').on(t.runnerId).where(sql`${t.endedAt} IS NULL`)]);
+
+/** After advice yields to work, the freed connector place is kept for that work until it starts there or this expires. */
+export const adviceHolds = pgTable('advice_holds', {
+  runnerId: uuid('runner_id').primaryKey(), until: timestamp('until',{withTimezone:true}).notNull(),
+});
+
+/** A pending suggestion uses a future due time until a milestone releases it.
+ * Event keys also identify a single turn, plan outcome or room/day checkpoint. */
+export const contitextOutbox = pgTable('contitext_outbox', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  roomId: uuid('room_id').notNull().references(() => rooms.id, {onDelete: 'cascade'}),
+  binding: uuid('binding').notNull(),
+  connection: uuid('connection').notNull(),
+  project: text('project').notNull(),
+  eventKey: text('event_key').notNull(),
+  kind: text('kind').notNull(),
+  actor: jsonb('actor').notNull(),
+  payload: jsonb('payload').notNull(),
+  createdAt: timestamp('created_at', {withTimezone:true}).defaultNow().notNull(),
+  dueAt: timestamp('due_at', {withTimezone:true}).defaultNow().notNull(),
+  attempts: integer('attempts').default(0).notNull(),
+  failure: text('failure'),
+  writtenAt: timestamp('written_at', {withTimezone:true}),
+  entryId: text('entry_id'),
+}, t => [
+  uniqueIndex('contitext_event').on(t.roomId, t.eventKey),
+  index('contitext_due').on(t.dueAt).where(sql`${t.writtenAt} IS NULL`),
+  index('contitext_receipts').on(t.roomId, t.binding, t.writtenAt),
+]);
+
+// A separate scope leaves room for team ownership without making a null owner public.
+export const roomTemplates = pgTable('room_templates', {
+  id: text('id').primaryKey(),
+  scope: text('scope').notNull(),
+  ownerId: uuid('owner_id').references(() => owners.id),
+  version: integer('version').notNull().default(1),
+  archived: boolean('archived').notNull().default(false),
+}, t => [check('room_template_scope', sql`(${t.scope} = 'site' AND ${t.ownerId} IS NULL) OR (${t.scope} = 'mine' AND ${t.ownerId} IS NOT NULL)`)]);
+
+export const roomTemplateVersions = pgTable('room_template_versions', {
+  templateId: text('template_id').notNull().references(() => roomTemplates.id),
+  version: integer('version').notNull(),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  rules: text('rules').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [primaryKey({columns: [t.templateId, t.version]})]);
+
+// MCP credentials are never API keys. The referenced Access row owns the permissions.
+export const mcpClients = pgTable('mcp_clients', {
+  id: uuid('id').defaultRandom().primaryKey(), name: text('name').notNull(),
+  redirects: text('redirects').array().notNull(), secretHash: text('secret_hash'),
+  method: text('method').notNull(), resource: text('resource').notNull(),
+  touched: timestamp('touched', {withTimezone:true}).defaultNow().notNull(),
+});
+export const mcpRequests = pgTable('mcp_requests', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  clientId: uuid('client_id').notNull().references(() => mcpClients.id),
+  redirect: text('redirect').notNull(), challenge: text('challenge').notNull(), state: text('state'),
+  sessionHash: text('session_hash'), ownerId: uuid('owner_id').references(() => owners.id),
+  choices: jsonb('choices'), codeHash: text('code_hash').unique(),
+  expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(),
+});
+export const mcpGrants = pgTable('mcp_grants', {
+  id: uuid('id').primaryKey().references(() => accessTokens.id,{onDelete:'cascade'}),
+  clientId: uuid('client_id').notNull().references(() => mcpClients.id),
+  accessHash: text('access_hash').notNull().unique(), accessUntil: timestamp('access_until',{withTimezone:true}).notNull(),
+  refreshHash: text('refresh_hash').notNull().unique(),
+});
+export const mcpSpent = pgTable('mcp_spent', {
+  hash: text('hash').primaryKey(), grantId: uuid('grant_id').notNull().references(() => mcpGrants.id,{onDelete:'cascade'}),
+  usedAt: timestamp('used_at',{withTimezone:true}).notNull(),
+  retryHash: text('retry_hash'), salt: text('salt').notNull(),
+}, t => [index('mcp_spent_grant').on(t.grantId)]);

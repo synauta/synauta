@@ -26,8 +26,8 @@ it('blocks on every required status but a current pass, and never reads prose as
 });
 
 it('blocks on a stale success and on a pass whose commit is unknown', () => {
-  // The maker hands in the output again and reports only lint: the earlier pass of build is stale.
-  const r = gateOf([turn(1, 'make', 1, ready([pr], [check('build', 'passing'), check('lint', 'passing')])), turn(2, 'make', 2, ready([pr], [check('lint', 'passing', {observedAt: at(5)})]))]);
+  // A new hand-in without a verifiable revision cannot preserve the earlier pass.
+  const r = gateOf([turn(1, 'make', 1, ready([pr], [check('build', 'passing'), check('lint', 'passing')])), turn(2, 'make', 2, ready([pr], [check('lint', 'passing', {revision:undefined, observedAt: at(5)})]))]);
   expect(r.blocking.map(v => [v.name, v.current])).toEqual([['build', false]]);
   expect(r.blocking[0]!.blockingReason).toBe('Passed, but the result is stale: The maker handed in this output again in round 2; nobody has reported this check since.');
   // A pass on a shortened id cannot be matched to the commit.
@@ -105,7 +105,7 @@ it('refuses an approval while a required check is known to fail', () => {
 });
 
 it('says on the owner\'s card that accepting waives the blocking checks', () => {
-  const facts = {title: 'Publish', state: 'ready_for_you', playbook: 'make_and_review', finishing: false, pending: {kind: 'ready' as const, detail: ''}, finishInstruction: null, unmet: 1, planner: false};
+  const facts = {title: 'Publish', state: 'ready_for_you', playbook: 'make_and_review', submitted: true, finishing: false, pending: {kind: 'ready' as const, detail: ''}, finishInstruction: null, unmet: 1, planner: false};
   expect(itemCard(facts, 'en')!.options[0]!.label).toBe('Accept work item');
   const card = itemCard({...facts, blocking: 2}, 'en')!;
   expect(card.options[0]!.label).toBe('Waive 2 blocking checks and accept');

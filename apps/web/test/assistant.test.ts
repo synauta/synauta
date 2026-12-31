@@ -17,11 +17,11 @@ it('says what an assistant can and never can do', () => {
   const html = text(renderToStaticMarkup(createElement(AssistantLimits)));
   expect(html).toMatch(/In the rooms you choose, it can.*It can never.*approve a step.*raise a time or cost limit.*publish, deploy, delete, spend/);
 });
-it('offers the rooms with none chosen and both permissions off; an archived room only when it already has it', () => {
+it('offers the rooms with none chosen and all permissions off; an archived room only when it already has it', () => {
   const rooms = [{id: 'a', title: 'Garden', status: 'active' as const}, {id: 'b', title: 'Old', status: 'archived' as const}];
   const show = (value: {rooms: string[]; startPlans: boolean; acceptWork: boolean}, offered = rooms) => renderToStaticMarkup(createElement(AssistantFields, {rooms: offered, value, disabled: false, change: () => {}}));
   const fresh = show({rooms: [], startPlans: false, acceptWork: false});
-  expect(fresh).not.toContain('checked'); expect(fresh.match(/type="checkbox"/g)).toHaveLength(3); expect(fresh).not.toContain('Old');
+  expect(fresh).not.toContain('checked'); expect(fresh.match(/type="checkbox"/g)).toHaveLength(4); expect(fresh).toContain('Create rooms'); expect(fresh).not.toContain('Old');
   expect(show({rooms: ['b'], startPlans: true, acceptWork: false})).toContain('Old (archived)');
   expect(show({rooms: ['b'], startPlans: true, acceptWork: false}).match(/checked/g)).toHaveLength(2);
   expect(show({rooms: [], startPlans: false, acceptWork: false}, [])).toContain('You have no rooms yet');
@@ -41,8 +41,8 @@ it('shows the setup command for the owner\'s assistant with a copy button', () =
 it('names the assistant and the owner, and leaves the owner\'s own work as before', () => {
   expect(as(createElement(ActedBy, {actor}))).toBe('by Hermes for Sam');
   const events = [{id: '1', type: 'created', detail: {items: ['One']}, createdAt: at}, {id: '2', type: 'item_added', detail: {title: 'Two'}, actor, createdAt: at}, {id: '3', type: 'started', detail: {itemIds: ['x']}, actor, createdAt: at}];
-  const history = as(createElement(PlanEvents, {events, plan: {items: [{id: 'x', position: 1, spec: {title: 'One'}}]} as unknown as Parameters<typeof PlanEvents>[0]['plan']}));
-  expect(history).toMatch(/^Items started: #1 Oneby Hermes for Sam.*Item added: Twoby Hermes for Sam.*Plan createdby you/s);
+  const history = as(createElement(PlanEvents, {events, plan: {items: [{id: 'x', code: 'WEB-1', position: 1, spec: {title: 'One'}}]} as unknown as Parameters<typeof PlanEvents>[0]['plan']}));
+  expect(history).toMatch(/^Items started: WEB-1 Oneby Hermes for Sam.*Item added: Twoby Hermes for Sam.*Plan createdby you/s);
   const item = (list: Parameters<typeof AssistantEvents>[0]['events']) => as(createElement(AssistantEvents, {events: list, name: () => 'Codex'}));
   expect(item([{id: '1', type: 'decision', detail: {decision: 'accept'}, actor, createdAt: at}, {id: '2', type: 'reassigned', detail: {role: 'maker', participantId: 'p'}, actor, createdAt: at}])).toMatch(/Accepted by Hermes for Sam.*Made Codex the maker by Hermes for Sam/);
   expect(item([{id: '1', type: 'paused', detail: {}, createdAt: at}, {id: '2', type: 'note', detail: {note: 'n'}, actor, createdAt: at}])).toBe('');

@@ -8,15 +8,16 @@
 // can propose to split its item; once the owner approves, the new items take its
 // place. Each started item is an ordinary work item, so turns, gates, limits and
 // accounting are the work item's own; planning runs as a work item too.
+import {decidedBy, planTransition, recordDecision} from './milestones.js';
 import { closeAdvice } from './advisor-history.js';
 import { randomUUID } from 'node:crypto';
-import type { PoolClient } from 'pg';
-import { publicText, RoomDelegation, LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanEventView, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
+import type { Pool, PoolClient } from 'pg';
+import { named, publicText, RoomDelegation, LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanEventView, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { actorOf, assistant, limitsWithin, marked, needs, NOT_APPROVAL, ownerOnly, planLimitsWithin, restamp, says, stamp, textBy, visibleRooms, who } from './assistant.js';
 import type { WorkStore } from './work-store.js';
-import { briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
+import { briefingMessage, quoted, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 import { combinedOutcome } from './outcome.js';
 import { checkDecision, identifyDecision, planCard, planDefault, withDefault } from './decision-card.js';
 import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from './plan-schedule.js';
@@ -56,18 +57,26 @@ export function planAllowance(limits: z.infer<typeof WorkPlanLimits>, used: {sec
 export const planStop = (left: {timeStop: Extract<SystemStop, {reason: 'plan_limit'}> | null; costStop: Extract<SystemStop, {reason: 'plan_limit'}> | null}, metered: boolean) =>
   left.timeStop ?? (metered ? left.costStop : null);
 
+/** A plan item in a text for people: its code and title. */
+const itemLabel = (i: Row) => `${i.code ? `${i.code} ` : ''}${(i.spec as {title: string}).title}`;
 const NO_RUN = '00000000-0000-0000-0000-000000000000';
 export class WorkPlanStore {
   constructor(readonly work: WorkStore) {}
   get store() { return this.work.store; }
 
+  /** The plan's code. Rows from other queries do not bring it. */
+  private async code(c: PoolClient | Pool, plan: Row) {
+    return String(plan.code ??= (await c.query<{code: string}>('SELECT work_code($1,$2) AS code', [plan.room_id, plan.ref])).rows[0]!.code);
+  }
+  private async label(c: PoolClient | Pool, plan: Row) { return `${await this.code(c, plan)} ${String(plan.title)}`; }
   private async plan(c: PoolClient, id: string, lock = true) {
-    const row = (await c.query<Row>(`SELECT * FROM work_plans WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
+    const row = (await c.query<Row>(`SELECT *,work_code(room_id,ref) AS code FROM work_plans WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_plan_not_found', 404);
     return row;
   }
+  private async itemCode(c: PoolClient, plan: Row, item: Row) { return `${(await this.code(c, plan)).split('-')[0]}-${item.ref}`; }
   private async items(c: PoolClient | null, planId: unknown) {
-    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome,w.paused AS item_paused,w.next_turn IS NOT NULL AS item_has_next FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
+    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,work_code(p.room_id,pi.ref) AS code,w.state AS item_state,work_code(p.room_id,pi.ref)||' '||w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome,w.paused AS item_paused,w.next_turn IS NOT NULL AS item_has_next FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id LEFT JOIN work_items w ON w.id=pi.work_item_id
       WHERE pi.plan_id=$1 ORDER BY pi.position,pi.created_at`, [planId])).rows;
   }
   private scheduleOf(items: Row[], keepGoing = false) {
@@ -175,7 +184,7 @@ export class WorkPlanStore {
     // What the plan needs from the owner, for the Inbox.
     const waitingFor = ['stopped', 'completed'].includes(String(row.state)) ? null : row.state === 'paused' ? 'paused' : planning && WAITING.includes(String(planning.state)) ? 'proposal'
       : splits ? 'split' : leadWaiting ? 'lead' : items.some(i => status(i) === 'blocked') ? 'blocked' : row.state === 'done' && complete ? 'acceptance' : null;
-    // How the plan stands (P2): completed once the owner accepts it; ended unmet when it ended with selected work not completed.
+    // How the plan stands (P2): completed automatically or after a requested final approval, ended unmet when it ended with selected work not completed.
     const live = [...outcomes.values()];
     const outcome = row.state === 'completed' ? 'completed' : row.state === 'stopped' || (row.state === 'done' && !complete) ? 'ended_unmet'
       : waitingFor && waitingFor !== 'blocked' ? 'needs_you' : live.includes('needs_you') ? 'needs_you' : waitingFor === 'blocked' || live.includes('blocked') ? 'blocked' : null;
@@ -185,14 +194,14 @@ export class WorkPlanStore {
     let briefing: unknown = row.state === 'paused' && row.briefing ? row.briefing
       : planning && WAITING.includes(String(planning.state)) && planning.briefing ? planning.briefing
         : ['running', 'paused'].includes(String(row.state)) && waiting ? waiting.item_briefing : leadWaiting?.briefing ?? null;
-    const title = (i: Row) => String((i.spec as {title: string}).title);
+    const title = itemLabel;
     if (!briefing && ['running', 'done', 'paused', 'completed'].includes(String(row.state)) && items.some(i => i.selected)) {
       const left = items.filter(i => !required(i));
       const unmet = items.filter(i => requiredLeaf(i) && outcomes.get(String(i.id)) === 'ended_unmet').map(title);
       briefing = systemBriefing({reason: 'plan_status', state: String(row.state), complete, unmet, accepted: items.filter(i => i.item_state === 'accepted').map(title),
         running: items.filter(i => i.work_item_id && OPEN.includes(String(i.item_state))).map(title), blocked: items.filter(i => status(i) === 'blocked').map(title),
         next: items.filter(i => status(i) === 'selected').map(title), left: left.length,
-        unselectedParts: left.filter(i => i.origin === 'split').map(title)}, String(row.title), await this.work.language(db, row.room_id), new Date(iso(row.updated_at)));
+        unselectedParts: left.filter(i => i.origin === 'split').map(title)}, await this.label(db as PoolClient, row), await this.work.language(db, row.room_id), new Date(iso(row.updated_at)));
     }
     const ids = this.workItemIds(refs, items);
     const totals = await this.usage(db, ids);
@@ -202,7 +211,7 @@ export class WorkPlanStore {
       SELECT count(*)::int AS n,coalesce(sum(extract(epoch FROM coalesce(until,now())-created_at)),0)::float AS s FROM ev WHERE state IN ('waiting_for_you','ready_for_you')`, [ids])).rows[0]!;
     const pausedNow = row.paused_at ? (Date.now() - new Date(iso(row.paused_at)).getTime()) / 1000 : 0;
     // A done plan that waits for the owner's acceptance waits for the owner too.
-    const accepting = waitingFor === 'acceptance' ? (Date.now() - new Date(iso(row.updated_at)).getTime()) / 1000 : 0;
+    const accepting = waitingFor === 'acceptance' ? (Date.now() - new Date(iso(row.waiting_since ?? row.updated_at)).getTime()) / 1000 : 0;
     const measures = {decisions: Number(row.pauses ?? 0) + asked.n + (waitingFor === 'acceptance' ? 1 : 0), waitedSeconds: Math.round(Number(row.paused_seconds ?? 0) + pausedNow + asked.s + accepting), workedSeconds: Math.round(totals.seconds)};
     const language = await this.work.language(db, row.room_id);
     const facts = {state: String(row.state), waitingFor, pending: (row.pending as string | null) ?? null, planner: Boolean(row.planner_id) && !OPEN.includes(String(planning?.state)), ask: (row.lead_ask as LeadAsk | null) ?? null,
@@ -214,10 +223,10 @@ export class WorkPlanStore {
     const after = delegation.enabled ? null : settings?.decide_after_minutes ?? null;
     const by = after !== null && row.autonomy === 'milestones' && row.paused_at && !await this.revising(db as PoolClient, row) ? new Date(new Date(iso(row.paused_at)).getTime() + after * 60_000) : null;
     const decision = withDefault(planCard(facts, language), planDefault(facts), by);
-    return WorkPlanView.parse({...actorOf(row), id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
-      delegation, roomChecksNotRequired: settings?.checks_not_required ?? [], autonomy: row.autonomy ?? 'every_step', decision: identifyDecision(decision, row.decision_id), measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
+    return WorkPlanView.parse({...actorOf(row), code: await this.code(db as PoolClient, row), id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
+      delegation, roomChecksNotRequired: settings?.checks_not_required ?? [], autonomy: row.autonomy ?? 'every_step', finalApproval: Boolean(row.final_approval), decision: identifyDecision(decision, row.decision_id, row.waiting_since ?? row.paused_at), measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
       leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
-      items: items.map(i => ({...actorOf(i), id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
+      items: items.map(i => ({...actorOf(i), code: i.code, id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
         dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, milestone: i.milestone ?? null, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
       ...planning && WAITING.includes(String(planning.state)) ? {planningWait: row.planning_item_id} : {},
       proposalReady: waitingFor === 'proposal' && (planning?.pending as Row | null)?.kind === 'review_proposal',
@@ -267,7 +276,7 @@ export class WorkPlanStore {
    */
   async committedSeconds(c: PoolClient, plan: Row, runId: unknown) {
     const ids = this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id));
-    const row = (await c.query<{seconds: string}>(`SELECT coalesce(sum(greatest(0,extract(epoch FROM q.deadline_at-clock_timestamp()))),0)::text AS seconds
+    const row = (await c.query<{seconds: string}>(`SELECT coalesce(sum(greatest(0,extract(epoch FROM q.deadline_at-greatest(clock_timestamp(),q.step_pause_until)))),0)::text AS seconds
       FROM runs q WHERE q.status='running' AND q.id<>$2 AND q.deadline_at IS NOT NULL AND q.chain_id IN (SELECT a.chain_id FROM task_attempts a WHERE a.task_id IN (
         WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=ANY($1::uuid[]) UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [ids, runId])).rows[0]!;
     return Number(row.seconds);
@@ -304,12 +313,15 @@ export class WorkPlanStore {
     const ids = this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id));
     for (const id of ids) await this.work.restartHeld(c, room, id);
   }
-  private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
+  private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null, decision?: {actor:ReturnType<typeof decidedBy>; reason?:string|undefined}) {
     if (plan.state === 'paused' || plan.state === 'done') await closeAdvice(c, plan.decision_id, state, '', false);
     // A pause for the owner ends: its time counts as time the plan waited for the owner (P10).
-    const row = (await c.query<Row>(`UPDATE work_plans SET decision_id=gen_random_uuid(),state=$2,pending=$3,briefing=$4,updated_at=now(),
+    const row = (await c.query<Row>(`UPDATE work_plans SET decision_id=gen_random_uuid(),waiting_since=CASE WHEN $2 IN ('paused','done') THEN now() END,state=$2,pending=$3,briefing=$4,updated_at=now(),
       paused_seconds=paused_seconds+CASE WHEN paused_at IS NOT NULL AND $2<>'paused' THEN extract(epoch FROM now()-paused_at) ELSE 0 END,
-      paused_at=CASE WHEN $2='paused' THEN paused_at END WHERE id=$1 RETURNING decision_id,paused_at,paused_seconds`, [plan.id, state, pending, briefing ? JSON.stringify(briefing) : null])).rows[0]!;
+      paused_at=CASE WHEN $2='paused' THEN paused_at END WHERE id=$1 RETURNING decision_id,waiting_since,paused_at,paused_seconds`, [plan.id, state, pending, briefing ? JSON.stringify(briefing) : null])).rows[0]!;
+    if (state !== plan.state) {
+      await planTransition(c,plan,state,state === 'done' || (state === 'paused' && briefing?.reason !== 'plan_paused'), decision?.reason, decision?.actor);
+    }
     Object.assign(plan, {state, pending, briefing, ...row});
   }
   /**
@@ -317,17 +329,18 @@ export class WorkPlanStore {
    * A pause the owner did not ask for is a decision asked of the owner (P10).
    */
   private async pause(c: PoolClient, plan: Row, pending: string, stop: SystemStop) {
-    const briefing = systemBriefing(stop, String(plan.title), await this.work.language(c, plan.room_id));
+    const briefing = systemBriefing(stop, await this.label(c, plan), await this.work.language(c, plan.room_id));
     await this.set(c, plan, 'paused', pending, briefing);
     if (stop.reason !== 'plan_paused') Object.assign(plan, (await c.query<Row>('UPDATE work_plans SET paused_at=now(),pauses=pauses+1 WHERE id=$1 RETURNING paused_at,pauses', [plan.id])).rows[0]);
-    await this.store.append(c, String(plan.room_id), 'system', 'Plan', briefingMessage('plan', String(plan.title), briefing), {destination: {kind: 'plan', id: String(plan.id)}});
+    await this.store.append(c, String(plan.room_id), 'system', 'Plan', briefingMessage('plan', await this.label(c, plan), briefing), {destination: {kind: 'plan', id: String(plan.id)}});
   }
   private async say(c: PoolClient, plan: Row, text: string) {
-    await this.store.append(c, String(plan.room_id), 'system', 'Plan', `Plan "${plan.title}": ${text}`, {destination: {kind: 'plan', id: String(plan.id)}});
+    await this.store.append(c, String(plan.room_id), 'system', 'Plan', `Plan ${named(await this.code(c, plan), String(plan.title))}: ${text}`, {destination: {kind: 'plan', id: String(plan.id)}});
   }
   /** Keeps what the owner, or an assistant for the owner, did to the plan (v0.4.4). */
   private async record(c: PoolClient, plan: Row, type: string, detail: object = {}) {
-    await c.query('INSERT INTO work_plan_events(plan_id,type,detail,assistant) VALUES ($1,$2,$3,$4)', [plan.id, type, JSON.stringify(detail), stamp()]);
+    const event = await c.query('INSERT INTO work_plan_events(plan_id,type,detail,assistant) VALUES ($1,$2,$3,$4) RETURNING id', [plan.id, type, JSON.stringify(detail), stamp()]);
+    return String(event.rows[0].id);
   }
   /** Marks a plan or one of its items as changed by an assistant; the owner's changes leave the mark. */
   private async touch(c: PoolClient, table: 'work_plans' | 'work_plan_items', row: Row, wroteText: boolean) {
@@ -404,7 +417,7 @@ export class WorkPlanStore {
     const handle = (await c.query<{handle: string}>('SELECT handle FROM room_participants WHERE id=$1', [plan.planner_id])).rows[0]?.handle ?? 'planner';
     const brief = [plan.goal ? `Goal:\n${plan.goal}` : 'The goal is in the plan document attached to this work item.',
       'Propose the work items that reach this goal, for the owner to edit, select and start. The work need not be software. Give each item a maker and a reviewer from the room\'s participants, its order and dependencies, whether a plan gate is advised, and a finish instruction where one applies. Open with a briefing for the owner: what the proposal covers, what it leaves out, what to decide.'].join('\n\n');
-    const row = await this.work.createPlanning(c, room, {title: `Plan: ${plan.title}`.slice(0, 200), brief, plannerId: String(plan.planner_id), messageIds: refs.messageIds ?? [], attachmentIds: refs.attachmentIds ?? [],
+    const row = await this.work.createPlanning(c, room, {ref: String(plan.ref), title: `Plan: ${plan.title}`.slice(0, 200), brief, plannerId: String(plan.planner_id), messageIds: refs.messageIds ?? [], attachmentIds: refs.attachmentIds ?? [],
       carry: note ? says('The owner asks for a revision:\n', note) : '', textBy: textBy(plan)});
     const next = {...refs, planningItemIds: [...refs.planningItemIds ?? [], String(row.id)]};
     await c.query('UPDATE work_plans SET planning_item_id=$2,"references"=$3,updated_at=now() WHERE id=$1', [plan.id, row.id, JSON.stringify(next)]);
@@ -429,8 +442,13 @@ export class WorkPlanStore {
     if (!row) throw new DomainError('work_plan_not_found', 404);
     return this.view(null, row);
   }
+  private async finalApproval(c: PoolClient, plan: Row, required: boolean) {
+    ownerOnly('choose final plan approval');
+    await c.query('UPDATE work_plans SET final_approval=$2 WHERE id=$1', [plan.id, required]);
+    plan.final_approval = required;
+  }
   /** Changes how much the plan asks the owner (P10). Items already waiting for the owner keep waiting. */
-  async update(id: string, change: {autonomy?: 'milestones' | 'every_step' | undefined; lead?: {participantId: string; integration: string} | null | undefined; checksNotRequired?: string[] | undefined}) {
+  async update(id: string, change: {finalApproval?: boolean | undefined; autonomy?: 'milestones' | 'every_step' | undefined; lead?: {participantId: string; integration: string} | null | undefined; checksNotRequired?: string[] | undefined}) {
     return this.locked(id, async (c, room, plan) => {
       if (change.checksNotRequired !== undefined) ownerOnly('change which checks are required');
       // Beyond a draft, both let work be accepted without the owner.
@@ -438,6 +456,7 @@ export class WorkPlanStore {
       this.open(plan);
       await this.record(c, plan, 'changed', change);
       await this.touch(c, 'work_plans', plan, Boolean(change.lead?.integration));
+      if (change.finalApproval !== undefined) await this.finalApproval(c, plan, change.finalApproval);
       if (change.lead !== undefined) await this.setLead(c, room, plan, change.lead);
       // Q2: check names the plan's items do not require; an item already waiting for the owner shows the change when it is read.
       if (change.checksNotRequired !== undefined) {
@@ -463,7 +482,8 @@ export class WorkPlanStore {
       await this.work.validate(c, room, spec);
       const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
       await c.query('INSERT INTO work_plan_items(plan_id,position,spec,assistant) VALUES ($1,$2,$3,$4)', [plan.id, position, JSON.stringify(spec), restamp(null, true)]);
-      await this.record(c, plan, 'item_added', {title: spec.title});
+      const event = await this.record(c, plan, 'item_added', {title: spec.title});
+      if (plan.state !== 'draft') await recordDecision(c,plan,'plan',event,'Added to scope: '+spec.title,spec.brief);
       await this.touch(c, 'work_plans', plan, false);
     });
   }
@@ -475,8 +495,17 @@ export class WorkPlanStore {
       // Beyond a draft, selecting an item starts it, and changing or unselecting a selected one changes what runs.
       if (plan.state !== 'draft' && (item.selected || change.selected !== undefined)) await this.needsToRun(c, plan, change.selected !== false);
       if (change.spec) limitsWithin(room, change.spec, item.spec as WorkItemInput);
-      await this.record(c, plan, 'item_changed', {itemId, title: (change.spec ?? item.spec as WorkItemInput).title, fields: Object.keys(change).filter(k => change[k as keyof typeof change] !== undefined)});
+      const event = await this.record(c, plan, 'item_changed', {itemId, title: (change.spec ?? item.spec as WorkItemInput).title, fields: Object.keys(change).filter(k => change[k as keyof typeof change] !== undefined)});
       await this.touch(c, 'work_plan_items', item, Boolean(change.spec || change.milestone));
+      const previous = item.spec as WorkItemInput;
+      const revised = change.spec;
+      const scope = [
+        revised && revised.title !== previous.title && 'Renamed to '+revised.title,
+        revised && revised.brief !== previous.brief && revised.brief,
+        revised && JSON.stringify(revised.acceptance) !== JSON.stringify(previous.acceptance) && 'Acceptance: '+revised.acceptance.join(', '),
+        change.selected !== undefined && change.selected !== item.selected && (change.selected ? 'Selected' : 'Unselected')
+      ].filter(Boolean);
+      if (plan.state !== 'draft' && scope.length) await recordDecision(c,plan,'plan',event,'Changed scope: '+previous.title,scope.join(' — '));
       // A milestone can be set until the item ends: it applies when the item is accepted (P10).
       if (change.milestone !== undefined) {
         if (item.work_item_id && !OPEN.includes(String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state))) throw new DomainError('work_plan_item_ended', 409);
@@ -496,9 +525,9 @@ export class WorkPlanStore {
       if (change.selected !== undefined) await c.query('UPDATE work_plan_items SET selected=$2 WHERE id=$1', [item.id, change.selected]);
       // Dependencies, order and selection together must leave no item waiting in a circle.
       await this.checkCycle(c, plan);
-      // Selecting an item in a done or completed plan reopens it: it runs again and needs a fresh acceptance (P2).
+      // Selecting an item in a done or completed plan reopens it: it runs again under the same completion policy.
       if (change.selected && ['done', 'completed'].includes(String(plan.state))) {
-        await this.say(c, plan, `${who()} selected "${(item.spec as {title: string}).title}". The plan runs again and completes once every selected item is completed and the owner accepts it.`);
+        await this.say(c, plan, `${who()} selected ${named(await this.itemCode(c, plan, item), (item.spec as {title: string}).title)}. The plan runs again and completes once every selected item is completed and any requested final approval is given.`);
         await this.set(c, plan, 'running');
       }
       await this.advance(c, room, plan);
@@ -523,7 +552,7 @@ export class WorkPlanStore {
         await c.query('UPDATE work_plan_items SET spec=$2,edited=true WHERE id=$1', [item.id, JSON.stringify(spec)]);
       }
       await c.query('UPDATE work_plan_items SET work_item_id=NULL,selected=true,waived=false WHERE id=$1', [item.id]);
-      await this.say(c, plan, `${who()} runs "${(item.spec as {title: string}).title}" again.`);
+      await this.say(c, plan, `${who()} runs ${named(await this.itemCode(c, plan, item), (item.spec as {title: string}).title)} again.`);
       // Running it again answers the pause its end caused, so the plan goes on.
       if (plan.state !== 'running') await this.set(c, plan, 'running');
       await this.advance(c, room, plan);
@@ -536,7 +565,9 @@ export class WorkPlanStore {
       // Beyond a draft, removing an item that a selected one waits for lets that one start.
       if (plan.state !== 'draft' && (item.selected || (await this.items(c, plan.id)).some(i => i.selected && (i.depends_on as string[]).includes(itemId)))) needs('start_plans');
       if (item.work_item_id) throw new DomainError('work_plan_item_started', 409);
-      await this.record(c, plan, 'item_removed', {itemId, title: (item.spec as WorkItemInput).title});
+      const title = (item.spec as WorkItemInput).title;
+      const event = await this.record(c, plan, 'item_removed', {itemId, title});
+      if (plan.state !== 'draft') await recordDecision(c,plan,'plan',event,'Removed from scope',title);
       await this.touch(c, 'work_plans', plan, false);
       await c.query('DELETE FROM work_plan_items WHERE id=$1', [item.id]);
       await this.forget(c, plan, [String(item.id)]);
@@ -553,7 +584,7 @@ export class WorkPlanStore {
    * Selects items and runs the plan: every selected item whose turn has come starts now. A paused
    * plan keeps its pause: the items are selected and start when the owner resumes.
    */
-  async start(id: string, itemIds: string[], decisionId?: string) {
+  async start(id: string, itemIds: string[], decisionId?: string, finalApproval?: boolean) {
     return this.locked(id, async (c, room, plan) => {
       await this.needsToRun(c, plan);
       if (decisionId) {
@@ -564,15 +595,20 @@ export class WorkPlanStore {
         checkDecision(planning, decisionId);
       }
       this.open(plan);
+      this.store.refreshProject(room, true);
+      const additions:string[] = [];
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
+        if (plan.state !== 'draft' && !item.selected && !item.work_item_id) additions.push((item.spec as WorkItemInput).title);
         if (!item.work_item_id) await c.query('UPDATE work_plan_items SET selected=true WHERE id=$1', [item.id]);
       }
       await this.checkCycle(c, plan);
       const selected = (await this.items(c, plan.id)).filter(i => i.selected && !i.work_item_id).length;
       // A completed plan stays completed unless something new is selected.
       if (plan.state === 'completed' && !selected) return;
-      await this.record(c, plan, 'started', {itemIds});
+      if (finalApproval !== undefined) await this.finalApproval(c, plan, finalApproval);
+      const event = await this.record(c, plan, 'started', {itemIds, finalApproval});
+      if (additions.length) await recordDecision(c,plan,'plan',event,'Expanded the plan',additions.join(', '));
       if (plan.state === 'paused') { await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'}. The plan is paused; they start when it is resumed.`); return; }
       await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
       await this.set(c, plan, 'running');
@@ -608,7 +644,7 @@ export class WorkPlanStore {
         AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
     for (const {id} of due) await this.control(id, 'resume', true).catch(error => { if (!(error instanceof DomainError)) throw error; });
   }
-  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false, decisionId?: string) {
+  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false, decisionId?: string, stopReason?: string) {
     return this.locked(id, async (c, room, plan) => {
       checkDecision(plan, decisionId);
       // A default is taken only while the plan still waits at the milestone it was due for.
@@ -617,16 +653,16 @@ export class WorkPlanStore {
       this.open(plan);
       if (action === 'resume') needs('start_plans');
       if (action === 'accept') needs('accept_work');
-      if (!byDefault) await this.record(c, plan, {pause: 'paused', resume: 'resumed', stop: 'stopped', accept: 'accepted'}[action]);
+      if (!byDefault) await this.record(c, plan, {pause: 'paused', resume: 'resumed', stop: 'stopped', accept: 'accepted'}[action], action === 'stop' && stopReason ? {reason:stopReason} : {});
       await closeAdvice(c, plan.decision_id, byDefault ? 'automatic resume' : action, '', !byDefault);
       if (action === 'accept') {
-        // A plan completes only when every selected item is completed and the owner accepts it (P2).
+        // A plan held for explicit approval must still have every selected item completed.
         const items = await this.items(c, plan.id);
         if (plan.state !== 'done' || !this.complete(items, this.outcomes(items, this.scheduleOf(items).blocked))) throw new DomainError('work_plan_not_complete', 409);
-        await this.set(c, plan, 'completed');
+        await this.set(c, plan, 'completed', null, null, {actor:decidedBy()});
         await this.say(c, plan, `accepted by ${who()}. The plan is completed.`);
       } else if (action === 'stop') {
-        await this.set(c, plan, 'stopped');
+        await this.set(c, plan, 'stopped', null, null, {actor:decidedBy(),reason:stopReason});
         await this.release(c, plan);
         // Items already running continue; one held for its turn is among them (P10).
         await this.releaseHeld(c, room, plan);
@@ -670,7 +706,8 @@ export class WorkPlanStore {
       checkDecision(plan, decisionId);
       this.open(plan);
       if (!plan.planner_id) throw new DomainError('work_plan_no_planner', 409);
-      await this.record(c, plan, 'revision_asked', {note});
+      const event = await this.record(c, plan, 'revision_asked', {note});
+      await recordDecision(c,plan,'plan',event,'Requested plan changes',note);
       const planning = plan.planning_item_id ? await this.work.item(c, String(plan.planning_item_id)) : null;
       if (planning && OPEN.includes(String(planning.state))) {
         if (planning.state !== 'waiting_for_you') throw new DomainError('work_plan_planning_active', 409);
@@ -699,16 +736,22 @@ export class WorkPlanStore {
         if (items.some(i => i.work_item_id && OPEN.includes(String(i.item_state)))) return;
         if (selected.some(i => blocked.has(String(i.id)))) {
           const ended = items.filter(i => i.work_item_id && ['stopped', 'failed'].includes(String(i.item_state)) && !i.waived);
-          const titles = selected.filter(i => blocked.has(String(i.id))).map(i => String((i.spec as {title: string}).title));
+          const titles = selected.filter(i => blocked.has(String(i.id))).map(itemLabel);
           const first = ended[0], circle = selected.some(i => blocked.get(String(i.id)) === CIRCLE);
-          await this.pause(c, plan, `${first ? `"${first.item_title}" ended as ${first.item_state}. ` : ''}${titles.length} item${titles.length === 1 ? '' : 's'} cannot start: ${titles.slice(0, 5).map(t => `"${t}"`).join(', ')}. ${circle ? 'Some wait for each other in a circle: change their dependencies or order, or unselect one. ' : ''}Resume to let ${titles.length === 1 ? 'it' : 'them'} go on without the ended work, change ${titles.length === 1 ? 'its' : 'their'} dependencies, or stop the plan.`,
+          await this.pause(c, plan, `${first ? `${quoted(String(first.item_title))} ended as ${first.item_state}. ` : ''}${titles.length} item${titles.length === 1 ? '' : 's'} cannot start: ${titles.slice(0, 5).map(quoted).join(', ')}. ${circle ? 'Some wait for each other in a circle: change their dependencies or order, or unselect one. ' : ''}Resume to let ${titles.length === 1 ? 'it' : 'them'} go on without the ended work, change ${titles.length === 1 ? 'its' : 'their'} dependencies, or stop the plan.`,
             {reason: 'plan_blocked', ended: ended.map(i => ({title: String(i.item_title), state: String(i.item_state)})), blocked: titles, circle});
           return;
         }
-        await this.set(c, plan, 'done');
         const left = items.length - selected.length;
         const outcomes = this.outcomes(items, blocked);
-        const unmet = items.filter(i => requiredLeaf(i) && outcomes.get(String(i.id)) !== 'completed').map(i => `"${i.item_title}"`);
+        if (this.complete(items, outcomes) && !plan.final_approval) {
+          if (plan.lead_ask || (plan.planning_item_id && (await c.query('SELECT 1 FROM work_items WHERE id=$1 AND state=ANY($2::text[])', [plan.planning_item_id, OPEN])).rowCount)) return;
+          await this.set(c, plan, 'completed');
+          await this.say(c, plan, 'every selected item is completed. The plan is completed.');
+          return;
+        }
+        await this.set(c, plan, 'done');
+        const unmet = items.filter(i => requiredLeaf(i) && outcomes.get(String(i.id)) !== 'completed').map(i => quoted(String(i.item_title)));
         await this.say(c, plan, `all selected items have ended. ${unmet.length ? `${unmet.length} ended unmet: ${unmet.slice(0, 5).join(', ')}${unmet.length > 5 ? ', …' : ''}. The plan cannot complete with them; add items for what is left, or stop the plan.` : 'Every one is completed: accept the plan to complete it.'}${left ? ` ${left} proposed item${left === 1 ? ' is' : 's are'} not selected. Only selected work counts toward completion.` : ''}`);
         return;
       }
@@ -722,25 +765,37 @@ export class WorkPlanStore {
       // A failed start leaves no partial work item behind.
       await c.query('SAVEPOINT work_plan_item');
       let started: Row;
-      try { started = await this.work.createIn(c, room, spec, true, String(plan.id), Number(next.position), textBy(next)); }
+      try { started = await this.work.createIn(c, room, spec, true, String(plan.id), String(next.ref), textBy(next)); }
       catch (error) {
         if (!(error instanceof DomainError)) throw error;
         await c.query('ROLLBACK TO SAVEPOINT work_plan_item');
         const left = error.code === 'work_plan_allowance_used_up' ? await this.left(c, plan) : null;
         const stop = left ? left.timeStop ?? left.costStop : null;
         if (stop) { await this.limitReached(c, plan, stop); return; }
-        await this.pause(c, plan, `Item ${number} "${spec.title}" could not start (${error.code}). Check its roles and agents, then resume the plan.`, {reason: 'plan_item_cannot_start', item: spec.title, number, code: error.code});
+        await this.pause(c, plan, `${quoted(itemLabel(next))} could not start (${error.code}). Check its roles and agents, then resume the plan.`, {reason: 'plan_item_cannot_start', item: itemLabel(next), number, code: error.code});
         return;
       }
       await c.query('RELEASE SAVEPOINT work_plan_item');
       await c.query('UPDATE work_plan_items SET work_item_id=$2 WHERE id=$1', [next.id, started.id]);
-      await this.say(c, plan, `item ${number} of ${selected.length} started: "${spec.title}".`);
+      await this.say(c, plan, `item ${number} of ${selected.length} started: ${quoted(itemLabel(next))}.`);
       // The new item may already have ended (for example, out of allowance at once): look again.
     }
   }
   /** Called when a work item ends. Caller holds the room lock. */
   async afterItem(c: PoolClient, item: Row) {
     if (item.playbook === 'lead') { await this.leadEnded(c, item); return; }
+    if (item.playbook === 'plan') {
+      // The last selected item may have finished while this revision was open.
+      // A planner has no work_plan_items row and ending it never selects new work.
+      const plan = (await c.query<Row>("SELECT * FROM work_plans WHERE planning_item_id=$1 AND state='running' FOR UPDATE", [item.id])).rows[0];
+      if (plan) {
+        const items = await this.items(c, plan.id);
+        if (this.complete(items, this.outcomes(items, this.scheduleOf(items).blocked))) {
+          await this.advance(c, await this.store.room(c, String(plan.room_id)), plan);
+        }
+      }
+      return;
+    }
     const link = (await c.query<Row>('SELECT plan_id,waived,milestone FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0];
     if (!link) return;
     const plan = await this.plan(c, String(link.plan_id));
@@ -753,7 +808,7 @@ export class WorkPlanStore {
     if (item.state !== 'accepted' && !link.waived) {
       const {blocked} = this.scheduleOf(items);
       const held = items.filter(i => blocked.has(String(i.id)) && i.selected).length;
-      await this.say(c, plan, `"${item.title}" ended as ${item.state}.${held ? ` ${held} item${held === 1 ? ' that depends' : 's that depend'} on it wait${held === 1 ? 's' : ''}; other items go on.` : ''}`);
+      await this.say(c, plan, `${named(await this.work.code(c, item), String(item.title))} ended as ${item.state}.${held ? ` ${held} item${held === 1 ? ' that depends' : 's that depend'} on it wait${held === 1 ? 's' : ''}; other items go on.` : ''}`);
     }
     const room = await this.store.room(c, String(plan.room_id));
     // An item held while this one worked goes on first: it was already running, so a milestone does not hold it (P10).
@@ -844,7 +899,7 @@ export class WorkPlanStore {
       const {answer, ...rest} = refs;
       return this.startLead(c, room, plan, {reason: 'owner_answered', itemId: answer.itemId, itemTitle: answer.itemTitle}, answer.carry, [], rest);
     }
-    const stuck = (await c.query<Row>(`SELECT w.id,w.title FROM work_plan_items pi JOIN work_items w ON w.id=pi.work_item_id WHERE pi.plan_id=$1 AND w.state='waiting_for_agent' AND w.pending->>'kind'='with_lead' ORDER BY w.updated_at LIMIT 1`, [plan.id])).rows[0];
+    const stuck = (await c.query<Row>(`SELECT w.id,work_code(w.room_id,w.ref)||' '||w.title AS title FROM work_plan_items pi JOIN work_items w ON w.id=pi.work_item_id WHERE pi.plan_id=$1 AND w.state='waiting_for_agent' AND w.pending->>'kind'='with_lead' ORDER BY w.updated_at LIMIT 1`, [plan.id])).rows[0];
     if (stuck) return this.startLead(c, room, plan, {reason: 'out_of_rounds', itemId: String(stuck.id), itemTitle: String(stuck.title)}, '');
     const done = new Set(refs.leadDone ?? []);
     const accepted = (await this.items(c, plan.id)).filter(i => i.item_state === 'accepted' && !done.has(String(i.id)));
@@ -855,7 +910,7 @@ export class WorkPlanStore {
   /** What the latest reviews of work items said, for the lead's brief. */
   private async reviews(c: PoolClient, workItemIds: string[]) {
     // Each reviewer's latest verdict, and the latest outputs of the maker and the finish.
-    const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.work_item_id,w.stage,CASE WHEN w.stage='review' THEN w.participant_id END) i.title,w.stage,w.result FROM work_turns w JOIN work_items i ON i.id=w.work_item_id
+    const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.work_item_id,w.stage,CASE WHEN w.stage='review' THEN w.participant_id END) work_code(i.room_id,i.ref)||' '||i.title AS title,w.stage,w.result FROM work_turns w JOIN work_items i ON i.id=w.work_item_id
       WHERE w.work_item_id=ANY($1::uuid[]) AND w.state='done' AND (w.stage='review' AND w.result->>'type'='verdict' OR w.stage IN ('make','finish') AND w.result->>'type'='ready_for_review')
       ORDER BY w.work_item_id,w.stage,CASE WHEN w.stage='review' THEN w.participant_id END,w.created_at DESC`, [workItemIds])).rows;
     const where = (o: {kind: string; url?: string; path?: string; repository?: string; branch?: string; commit?: string; label?: string; attachmentId?: string}) => o.url ?? o.path
@@ -865,8 +920,8 @@ export class WorkPlanStore {
     return rows.map(r => {
       const v = r.result as {verdict?: string; summary?: string; findings?: {severity: string; description: string}[]; outputs?: Parameters<typeof where>[0][]};
       const outs = v.outputs?.length ? `\nOutputs: ${v.outputs.slice(0, 8).map(where).join('; ')}` : '';
-      if (r.stage !== 'review') return `"${r.title}" (${r.stage === 'finish' ? 'finish' : 'maker'}): ${String(v.summary ?? '').slice(0, 400)}${outs}`.slice(0, share);
-      return `"${r.title}" (review: ${v.verdict ?? 'reviewed'}): ${String(v.summary ?? '').slice(0, 600)}${v.findings?.length ? `\nFindings: ${v.findings.slice(0, 8).map(f => `[${f.severity}] ${f.description.slice(0, 200)}`).join('; ')}` : ''}${outs}`.slice(0, share);
+      if (r.stage !== 'review') return `${quoted(String(r.title))} (${r.stage === 'finish' ? 'finish' : 'maker'}): ${String(v.summary ?? '').slice(0, 400)}${outs}`.slice(0, share);
+      return `${quoted(String(r.title))} (review: ${v.verdict ?? 'reviewed'}): ${String(v.summary ?? '').slice(0, 600)}${v.findings?.length ? `\nFindings: ${v.findings.slice(0, 8).map(f => `[${f.severity}] ${f.description.slice(0, 200)}`).join('; ')}` : ''}${outs}`.slice(0, share);
     }).join('\n\n');
   }
   private async startLead(c: PoolClient, room: Row, plan: Row, call: LeadCall, carry: string, accepted: string[] = [], refsAfter: References = (plan.references ?? {}) as References) {
@@ -875,15 +930,15 @@ export class WorkPlanStore {
       ? [`Accepted: ${call.itemTitle}.`, `Integrate this work as the plan says: ${integration}`, 'Then read the reviews below: findings that still need work become new items ("items"); add only work the goal needs and that the plan does not already have.',
         await this.reviews(c, accepted)]
       : call.reason === 'out_of_rounds'
-        ? [`"${call.itemTitle}" ran out of review rounds: its maker and reviewer did not settle a finding.`, 'Read its latest review and the maker\'s work in the room. Give the maker "guidance" that settles the finding; it gets two more rounds. Leave guidance null when only the owner can decide, and ask.',
+        ? [`${quoted(call.itemTitle)} ran out of review rounds: its maker and reviewer did not settle a finding.`, 'Read its latest review and the maker\'s work in the room. Give the maker "guidance" that settles the finding; it gets two more rounds. Leave guidance null when only the owner can decide, and ask.',
           await this.reviews(c, call.itemId ? [call.itemId] : [])]
-        : [`The owner answered your question (below). Go on with it: integrate, add items${call.itemId ? `, or settle "${call.itemTitle}" with guidance for its maker` : ''} as it says.`];
+        : [`The owner answered your question (below). Go on with it: integrate, add items${call.itemId ? `, or settle ${quoted(call.itemTitle)} with guidance for its maker` : ''} as it says.`];
     const brief = [`Goal of the plan:\n${String(plan.goal || plan.title).slice(0, 6000)}`, ...task.filter(Boolean),
       'Ask the owner ("ask") only what only the owner can decide, such as a choice between goals, money, or anything outside the room; the plan pauses for it. Do not publish, deploy to production, merge into a protected branch, delete data or message other people unless the owner\'s notes approve it. ' + NOT_APPROVAL].join('\n\n');
     await c.query('SAVEPOINT work_plan_lead');
     let row: Row;
     try {
-      row = await this.work.createLead(c, room, {title: `Lead: ${plan.title}`.slice(0, 200), brief, leadId: String(plan.lead_id), carry, textBy: textBy(plan), lead: {...call, planId: String(plan.id)}});
+      row = await this.work.createLead(c, room, {ref: String(plan.ref), title: `Lead: ${plan.title}`.slice(0, 200), brief, leadId: String(plan.lead_id), carry, textBy: textBy(plan), lead: {...call, planId: String(plan.id)}});
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;
       await c.query('ROLLBACK TO SAVEPOINT work_plan_lead');
@@ -950,7 +1005,7 @@ export class WorkPlanStore {
     if (call.itemId && result.guidance) settled = await this.work.settleByLead(c, room, call.itemId, result.guidance);
     // A question about an item out of rounds keeps the item for the lead until the owner answers.
     const asking = Boolean(result.ask) && !['stopped', 'completed'].includes(String(plan.state)) && !plan.lead_ask;
-    await this.say(c, plan, `the lead @${handle} ${call.itemId ? (settled ? `settled "${call.itemTitle}"` : asking ? `asks the owner about "${call.itemTitle}"` : `could not settle "${call.itemTitle}"; the owner decides`) : 'reported'}: ${result.summary.slice(0, 400)}${added.length ? ` Added ${added.length} item${added.length === 1 ? '' : 's'}: ${added.map(t => `"${t}"`).join(', ')}.` : ''}${skipped.length ? ` Left out because their roles are not available or the plan is full: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''}`);
+    await this.say(c, plan, `the lead @${handle} ${call.itemId ? (settled ? `settled ${quoted(call.itemTitle)}` : asking ? `asks the owner about ${quoted(call.itemTitle)}` : `could not settle ${quoted(call.itemTitle)}; the owner decides`) : 'reported'}: ${result.summary.slice(0, 400)}${added.length ? ` Added ${added.length} item${added.length === 1 ? '' : 's'}: ${added.map(t => `"${t}"`).join(', ')}.` : ''}${skipped.length ? ` Left out because their roles are not available or the plan is full: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''}`);
     if (asking && result.ask) {
       const ask: LeadAsk = {...result.ask, id: randomUUID(), itemId: settled ? null : call.itemId, itemTitle: call.itemTitle};
       await c.query('UPDATE work_plans SET lead_ask=$2 WHERE id=$1', [plan.id, JSON.stringify(ask)]);
@@ -970,7 +1025,8 @@ export class WorkPlanStore {
       needs('start_plans');
       // An answer given to an earlier question does not answer this one.
       if (questionId && ask.id && questionId !== ask.id) throw new DomainError('work_plan_question_changed', 409);
-      await this.record(c, plan, 'answered', {note});
+      const event = await this.record(c, plan, 'answered', {note});
+      await recordDecision(c,plan,'plan',event,'Answered: '+ask.question.slice(0,800),note);
       await closeAdvice(c, plan.decision_id, 'answer', note);
       const refs = {...(plan.references ?? {}) as References, answer: {carry: `The lead asked: ${ask.question}\n\n${says('The owner answered: ', note)}`.slice(0, 8000), itemId: ask.itemId ?? null, itemTitle: ask.itemTitle ?? ''}};
       await c.query('UPDATE work_plans SET lead_ask=NULL,"references"=$2 WHERE id=$1', [plan.id, JSON.stringify(refs)]);
@@ -1004,8 +1060,8 @@ export class WorkPlanStore {
     const reached = items.find(i => i.milestone && !i.milestone_at && outcomes.get(String(i.id)) === 'completed');
     if (!reached) return false;
     await c.query('UPDATE work_plan_items SET milestone_at=now() WHERE id=$1', [reached.id]);
-    const next = items.filter(i => i.selected && !i.work_item_id).slice(0, 3).map(i => String((i.spec as {title: string}).title));
-    await this.pause(c, plan, String(reached.milestone), {reason: 'plan_milestone', item: String(reached.item_title ?? (reached.spec as {title: string}).title), tryout: String(reached.milestone), next});
+    const next = items.filter(i => i.selected && !i.work_item_id).slice(0, 3).map(itemLabel);
+    await this.pause(c, plan, String(reached.milestone), {reason: 'plan_milestone', item: itemLabel(reached), tryout: String(reached.milestone), next});
     return true;
   }
 
@@ -1117,7 +1173,8 @@ export class WorkPlanStore {
     const participants = (await this.participants(c, plan.room_id)).map(({id: _id, ...p}) => { void _id; return p; });
     const kept = kind === 'planning' ? items.filter(i => this.kept(i)) : items;
     return {goal: String(plan.goal).slice(0, 20000), participants: participants.slice(0, 64),
-      items: items.slice(0, WORK_PLAN_MAX_ITEMS).map(i => ({id: String(i.id), ...i.key ? {key: String(i.key)} : {}, title: String((i.spec as {title: string}).title).slice(0, 200),
+      items: items.slice(0, WORK_PLAN_MAX_ITEMS).map(i => ({id: String(i.id), ...i.key ? {key: String(i.key)} : {}, // A planner proposes some of these again, so its titles stay as they are.
+        title: (kind === 'planning' && !this.kept(i) ? String((i.spec as {title: string}).title) : itemLabel(i)).slice(0, 200),
         status: i.work_item_id ? String(i.item_state) : !i.selected ? 'proposed' : blocked.has(String(i.id)) ? 'blocked' : 'selected', kept: kind !== 'planning' || this.kept(i), dependsOn: (i.depends_on as string[]) ?? []})),
       // A split keeps the original item in the plan, so its parts need room of their own; a lead adds to the plan.
       room: Math.max(0, Math.min(kind === 'lead' ? LEAD_MAX_ITEMS : WORK_PLAN_MAX_ITEMS, WORK_PLAN_MAX_ITEMS - kept.length))};
@@ -1282,7 +1339,8 @@ export class WorkPlanStore {
     await c.query('UPDATE work_plan_items SET waived=true,replaced_by=$2 WHERE id=$1', [original.id, JSON.stringify(added)]);
     // The parts' dependencies may have changed since the maker proposed them.
     await this.checkCycle(c, plan);
-    await this.say(c, plan, `${delegated ? 'Synauta approved splitting under the room’s scoped split rule' : `${who()} approved splitting`} "${workItem.title}" into ${out.length} items: ${out.map(o => `"${o.item.title}"`).join(', ')}.`);
+    const parts = (await this.items(c, plan.id)).filter(i => added.includes(String(i.id))).map(i => quoted(itemLabel(i)));
+    await this.say(c, plan, `${delegated ? 'Synauta approved splitting under the room’s scoped split rule' : `${who()} approved splitting`} ${named(await this.work.code(c, workItem), String(workItem.title))} into ${out.length} items: ${parts.join(', ')}.`);
     return added;
   }
 }
@@ -1299,7 +1357,7 @@ function ordered(items: Proposed[]) {
 
 /** A plan item row as the scheduler sees it. */
 function asSchedule(i: Row): ScheduleItem {
-  return {id: String(i.id), title: String((i.spec as {title: string}).title), selected: Boolean(i.selected), started: Boolean(i.work_item_id),
+  return {id: String(i.id), title: itemLabel(i), selected: Boolean(i.selected), started: Boolean(i.work_item_id),
     state: i.work_item_id ? String(i.item_state) : null, dependsOn: (i.depends_on as string[] | null) ?? [], independent: Boolean(i.independent), waived: Boolean(i.waived),
     replacedBy: (i.replaced_by as string[] | null) ?? []};
 }

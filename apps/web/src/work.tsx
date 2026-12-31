@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
+import { pollVisible } from './visible-poll.js';
 import { navigate } from './work-navigation.js';
+import { Code } from './work-code.js';
 import { Advisor } from './advisor.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AttachmentList, KnownFiles } from './attachments.js';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { holdMessage } from './concurrency.js';
 import { api, errorText } from './api.js';
 import { DelegationField, delegationLabel, decisionDetail } from './delegation.js';
 import { NumberInput } from './number-input.js';
-import { BriefingCard, TechnicalDetail } from './briefing.js';
+import { asksInstead, BriefingCard, TechnicalDetail } from './briefing.js';
 import { ActedBy, type Actor } from './acted-by.js';
 import { useDecision, useDecisionDraft, useDecisionRevision } from './decision-state.js';
 import { DecisionCardView, DecisionFrame, legacyItemCard } from './decision-card.js';
+import { AgentAccount, MissedSteps, PermissionNote, RecordedSteps, unanswered } from './permission-card.js';
+import { AnswerDetails, ReadyAnswers } from './ready-answers.js';
+import { StepApprovalCard, usePendingSteps } from './step-approvals.js';
 import { SignInPanel, useCountdown } from './sign-in.js';
 import { costText } from './billing.js';
 import { ConnectorUpgrade, timeLeft } from './work-status.js';
 import { WorkApproval } from './approval-inbox.js';
-import { itemWaits as waits, itemStep, planProgress, pendingWork, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
+import { itemWaits as waits, planProgress } from './room-work.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; actor?: Actor; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -24,16 +31,16 @@ export const STATE: Record<WorkItem['state'], string> = {
   queued: 'Queued', working: 'Working', waiting_for_agent: 'Waiting for agent', waiting_for_you: 'Waiting for you',
   ready_for_you: 'Awaiting acceptance', finishing: 'Finishing', accepted: 'Accepted', stopped: 'Stopped', failed: 'Failed',
 };
-const PENDING: Record<string, string> = {
+export const PENDING: Record<string, string> = {
   approve_plan: 'Approve item plan', ready: 'Awaiting acceptance', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed', permission: 'Permission needed',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
 /** How a work item or plan stands for the owner (P2). */
 export const OUTCOME: Record<Outcome, string> = {completed: 'Completed', blocked: 'Blocked', needs_you: 'Needs you', ended_unmet: 'Ended unmet'};
-function OutcomeBadge({outcome}: {outcome: Outcome | null}) {
+export function OutcomeBadge({outcome}: {outcome: Outcome | null}) {
   return outcome ? <span className={`work-outcome ${outcome}`}>{OUTCOME[outcome]}</span> : null;
 }
 /** The criteria an owner's acceptance would mark as met by their judgement: not met or not checked. */
@@ -43,49 +50,18 @@ export function unmetCriteria(item: Pick<WorkItem, 'criteria'>) {
 const CRITERION: Record<WorkItem['criteria'][number]['status'], string> = {met: 'Met', not_met: 'Not met', not_checked: 'Not checked'};
 /** The server's work item limits when an item leaves them out (WORK_LIMIT_DEFAULTS). */
 const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
-const minutes = (s: number) => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
-const ago = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
-
-function useWork(path: string, every = 5000) {
-  const revisionId = useDecisionRevision();
-  const [items, setItems] = useState<WorkItem[] | null>(null);
-  const load = useCallback(async () => { setItems(await api<WorkItem[]>(path)); }, [path]);
-  useEffect(() => {
-    if (!path) { setItems(null); return; }
-    let alive = true;
-    const read = () => api<WorkItem[]>(path).then(value => { if (alive) setItems(value); }, () => {});
-    void read(); const timer = setInterval(read, every);
-    return () => { alive = false; clearInterval(timer); };
-  }, [path, every, revisionId]);
-  return [items, load] as const;
-}
+export const minutes = (s: number) => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+export const ago = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 
 export function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string>; open: () => void}) {
   const holder = names.get(item.currentParticipantId ?? item.lastParticipantId ?? '') ?? item.turnAgent;
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</strong><small>{[item.planTitle, item.stage ? `Turn · ${item.stage} · round ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small>
+    <span className="work-row-title"><strong><Code code={item.questionCode ?? item.code}/>{item.title}</strong><small>{[item.planTitle, item.stage ? `Turn · ${item.stage} · round ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small>
       {item.upgradeConnector && <ConnectorUpgrade compact name={item.upgradeConnector}/>}
       {item.pending?.kind === 'turn_failed' && <small>{item.pending.detail}</small>}</span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : itemState(item)}{item.paused ? ' · paused' : ''}</span></span>
       <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{costText(item.used) ? ` · ${costText(item.used)}` : ''}</small></span>
   </button>;
-}
-
-type RoomView = {kind: 'list'} | {kind: 'new-item'} | {kind: 'new-plan'} | {kind: 'plan'; id: string} | {kind: 'item'; id: string; plan?: string};
-const viewOf = (target: WorkTarget | null | undefined): RoomView => target ? target.kind === 'plan' ? {kind: 'plan', id: target.id} : {kind: 'item', id: target.id} : {kind: 'list'};
-
-function useRoomPlans(roomId: string, every = 5000) {
-  const revisionId = useDecisionRevision();
-  const [plans, setPlans] = useState<WorkPlan[] | null>(null);
-  const load = useCallback(async () => setPlans(await api<WorkPlan[]>(`/v1/rooms/${roomId}/plans`)), [roomId]);
-  useEffect(() => {
-    let alive = true;
-    if (!roomId) return;
-    const read = () => api<WorkPlan[]>(`/v1/rooms/${roomId}/plans`).then(value => { if (alive) setPlans(value); }, () => { if (alive) setPlans(p => p ?? []); });
-    void read(); const timer = setInterval(read, every);
-    return () => { alive = false; clearInterval(timer); };
-  }, [roomId, every, revisionId]);
-  return [plans, load] as const;
 }
 
 const WAIT: Record<string, string> = {
@@ -96,182 +72,31 @@ const WAIT: Record<string, string> = {
   room_busy: 'another turn runs in this room', waiting_for_room: 'another turn runs in this room', room_paused: 'the room is paused',
 };
 /** An item's state, and for a queued one what it waits for when that is known. */
-export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason'>) =>
-  STATE[item.state] + (item.state === 'queued' && item.waitReason && WAIT[item.waitReason] ? `: ${WAIT[item.waitReason]}` : '');
+export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason' | 'executionHold'>) =>
+  item.executionHold ? `Queued: ${holdMessage(item.executionHold).reason}` : STATE[item.state] + (item.state === 'queued' && item.waitReason && WAIT[item.waitReason] ? `: ${WAIT[item.waitReason]}` : '');
 /**
  * How far a plan is, in one line: items accepted, what is under way with its step, what is queued, the next milestone.
  * `items` are the room's work items, for the step each item under way is at.
  */
 export function planProgressText(plan: WorkPlan, items: readonly WorkItem[] = []) {
   const p = planProgress(plan);
-  const line = (list: typeof p.current) => list.map(i => { const w = items.find(x => x.id === i.workItemId); return `#${i.position}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
+  const line = (list: typeof p.current) => list.map(i => { const w = items.find(x => x.id === i.workItemId); return `${i.code}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
   const now = line(p.current.filter(i => i.status !== 'queued')), queued = line(p.current.filter(i => i.status === 'queued'));
-  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', queued ? `queued ${queued}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
+  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', queued ? `queued ${queued}` : '', p.nextMilestone ? `next milestone ${p.nextMilestone.code}` : ''].filter(Boolean).join(' · ');
 }
-function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly WorkItem[]; open: () => void}) {
+export function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly WorkItem[]; open: () => void}) {
   return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{plan.title}</strong><small>Plan · {planProgressText(plan, items)}</small></span>
+    <span className="work-row-title"><strong><Code code={plan.code}/>{plan.title}</strong><small>Plan · {planProgressText(plan, items)}</small></span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{planNeeds(plan)}</span></span></span></button>;
 }
 
-function PlanGroupView({group: {plan, items: under}, all, names, setView}: {group: PlanGroup; all: readonly WorkItem[]; names: Map<string, string>; setView: (v: RoomView) => void}) {
-  return <div className="work-plan-group"><PlanRow plan={plan} items={all} open={() => setView({kind: 'plan', id: plan.id})}/>
-    {under.length > 0 && <div className="work-list work-plan-items">{under.map(i => <WorkRow key={i.id} item={i} names={names} open={() => setView({kind: 'item', id: i.id, plan: plan.id})}/>)}</div>}</div>;
-}
-
-/**
- * The room's Work panel, one list: what waits for you first, then each plan with its items under way, then single
- * work items. A plan's planning and lead turns open from the plan. One-off tasks and schedules open from the foot.
- */
-export function RoomWork({room, participants, openRoomMessage, initial = null, openTasks}: {room: Room; participants: RoomParticipant[]; openRoomMessage?: () => void; initial?: WorkTarget | null; openTasks?: () => void}) {
-  const [items, reload] = useWork(`/v1/rooms/${room.id}/work`);
-  const [plans, reloadPlans] = useRoomPlans(room.id);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [view, setLocal] = useState<RoomView>(() => viewOf(initial));
-  const setView = (next: RoomView) => {
-    if (next.kind === 'item' || next.kind === 'plan') navigate(`#room=${room.id}&${next.kind}=${next.id}`);
-    else if (next.kind === 'list' && initial) navigate('#room='+room.id+'&work');
-    else setLocal(next);
-  };
-  const names = new Map(participants.map(p => [p.id, p.displayName]));
-  const list = () => { void reload(); void reloadPlans(); setView({kind: 'list'}); };
-  if (view.kind === 'new-item') return <NewWork room={room} participants={participants} cancel={list} created={id => { void reload(); setView({kind: 'item', id}); }}/>;
-  if (view.kind === 'new-plan') return <NewPlan room={room} participants={participants} cancel={list} created={id => { void reloadPlans(); setView({kind: 'plan', id}); }}/>;
-  if (view.kind === 'plan') return <PlanDetail id={view.id} participants={participants} items={items ?? []} back={list} openItem={id => setView({kind: 'item', id, plan: view.id})}/>;
-  if (view.kind === 'item') { const from = view.plan ?? items?.find(i => i.id === view.id)?.planId; return <WorkItemDetail id={view.id} participants={participants} back={from ? () => setView({kind: 'plan', id: from}) : list} backLabel={from ? '← Plan' : '← Room work'} {...openRoomMessage ? {openRoom: openRoomMessage} : {}}/>; }
-  const active = room.status === 'active', collaborative = room.mode === 'collaborative';
-  const work = items && plans ? roomWork(items, plans) : null;
-  return <div className="work-panel">
-    <div className="work-panel-head"><p className="muted">A plan carries a goal through work items. A work item carries one brief between a maker and a reviewer until it is ready for you.</p>
-      {active && <span className="work-panel-actions"><button className="primary" onClick={() => setView({kind: 'new-plan'})}>New plan</button>{collaborative && <button onClick={() => setView({kind: 'new-item'})}>New work item</button>}</span>}</div>
-    {!collaborative && <p className="notice">Work items need a collaborative room.</p>}
-    {work === null ? <p className="muted">Loading…</p> : <>
-      {work.waiting.length > 0 && <section className="work-section"><h3>Needs you</h3>
-        <RoomDecisions waiting={work.waiting} {...{expanded, setExpanded}} open={target => setView(viewOf(target))}/></section>}
-      <section className="work-section"><h3>Plans</h3>{work.plans.length === 0 ? <p className="muted">{work.waiting.some(w => w.kind === 'plan') ? 'No other plans.' : 'No plans yet. A plan turns a goal into work items, proposed by a planner or added by you.'}</p>
-        : <div className="work-list">{work.plans.map(g => <PlanGroupView key={g.plan.id} group={g} all={items ?? []} names={names} setView={setView}/>)}</div>}</section>
-      <section className="work-section"><h3>Standalone work items</h3>{work.single.length === 0 ? <p className="muted">No standalone work items.</p>
-        : <div className="work-list">{work.single.map(item => <WorkRow key={item.id} item={item} names={names} open={() => setView({kind: 'item', id: item.id})}/>)}</div>}</section>
-    </>}
-    <Advisor roomId={room.id} kind="history"/>
-    {openTasks && <div className="work-panel-foot"><button className="text-button" onClick={openTasks}>One-off tasks and schedules</button><small className="muted">Ask one agent once, or on a schedule, without a reviewer.</small></div>}
-  </div>;
-}
-
-/** What waits for you in this room, or how its running plans stand, above the conversation. */
-export function RoomWorkBar({bar, items, open}: {
-  bar: ReturnType<typeof roomWorkBar>; items: WorkItem[]; open: (target: WorkTarget) => void;
-}) {
-  const [expanded, setExpanded] = useState<string | null>(null);
-
-  const {waiting} = bar;
-  const [all, setAll] = useState(false);
-  if (!waiting.length && !bar.running.length) return null;
-  return <div className={`notice work-bar ${waiting.length ? 'waiting room-decisions' : ''}`}>{waiting.length ? <>
-    <strong>Needs you</strong>
-    <RoomDecisions {...{waiting, expanded, setExpanded, open}}/>
-    </>
-    : <span className="work-bar-entries">{bar.running.slice(0, all ? undefined : 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan “{plan.title}”: {planProgressText(plan, items)}</button>)}{bar.running.length > 2 && <button onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all'}</button>}</span>}
-  </div>;
-}
-
-type Waiting = ReturnType<typeof roomWork>['waiting'];
-export function RoomDecisions({waiting, expanded, setExpanded, open}: {
-  waiting: Waiting; expanded: string | null; setExpanded: (id: string | null) => void;
-  open: (target: WorkTarget) => void;
-}) {
-  return waiting.map(w => {
-    const id = w.kind === 'plan' ? w.plan.id : w.item.id;
-    return <div key={id}>
-      <button type="button" className="text-button" aria-expanded={expanded === id} onClick={() => setExpanded(expanded === id ? null : id)}>
-        {w.kind === 'plan' ? `Plan “${w.plan.title}” · ${planNeeds(w.plan)}` : `${w.item.title} · ${w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}`}
-      </button>
-      {expanded === id && (w.kind === 'plan'
-        ? <PlanInboxItem plan={w.plan} openPlan={() => open({kind: 'plan', id})}/>
-        : <WorkInboxItem item={w.item} openPlan={(_, planId) => open({kind: 'plan', id: planId})} openWork={() => open({kind: 'item', id})}/>)}
-    </div>;
-  });
-}
-
-export function DecisionLinks({waiting, open}: {waiting: Waiting; open: (target: WorkTarget) => void}) {
-  if (!waiting.length) return null;
-  return <section aria-label="Needs you">{waiting.map(w => {
-    const target = w.kind === 'plan' ? w.plan : w.item;
-    return <div key={target.id}>{target.title} · {target.decision?.question ?? (w.kind === 'plan' ? planNeeds(w.plan) : w.item.pending?.detail)}
-      <button className="small-button" onClick={() => open({kind: w.kind, id: target.id})}>Open decision</button>
-    </div>;
-  })}</section>;
-}
-
-/** What each agent in the room works on, as "#10 · make 1", for the participants panel. */
-export function useRoomWorkSteps(roomId: string | null) {
-  const [items] = useWork(roomId ? `/v1/rooms/${roomId}/work` : '', 10000);
-  const current = (items ?? []).filter(i => i.roomId === roomId);
-  const [plans] = useRoomPlans(roomId ?? '', 10000);
-  const roomPlans = (plans ?? []).filter(p => p.roomId === roomId);
-  return {plans:roomPlans, bar:roomWorkBar(current, roomPlans), items:current};
-}
-
-/** The workspace Work page, waiting-for-you first. */
 /** The agents of a room, for choosing who does the work. */
-function useParticipants(roomId: string | undefined) {
+export function useParticipants(roomId: string | undefined) {
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   useEffect(() => { if (roomId) void api<RoomParticipant[]>(`/v1/rooms/${roomId}/participants`).then(setParticipants, () => setParticipants([])); }, [roomId]);
   return participants;
 }
-export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Room[]; close: () => void; openRoom: (id: string) => void; initialId?: string | null}) {
-  const [items] = useWork('/v1/work', 10000);
-  const selected = initialId;
-  const [participants, setParticipants] = useState<RoomParticipant[]>([]);
-  const item = items?.find(i => i.id === selected);
-  const roomId = item?.roomId;
-  useEffect(() => { if (roomId) void api<RoomParticipant[]>(`/v1/rooms/${roomId}/participants`).then(setParticipants, () => setParticipants([])); }, [roomId]);
-  const title = new Map(rooms.map(r => [r.id, r.title]));
-  return <section className="governance-page" aria-label="Work">
-    <header className="governance-header"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Work</h1></div><button onClick={close}>Back to rooms</button></header>
-    {selected ? <>{item && <button onClick={() => openRoom(item.roomId)}>Room · {title.get(item.roomId)}</button>}
-      <WorkItemDetail id={selected} participants={participants} back={() => navigate('#work')}/></> : <>
-      <p>Every work item across your rooms. Items waiting for you come first; start new work from Room work.</p>
-      {items === null ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">No work items yet.</p>
-        : <div className="work-list">{items.filter(i => i.playbook !== 'plan' && i.playbook !== 'lead').map(i => <div key={i.id}><div className="work-room">{title.get(i.roomId) ?? 'Room'}</div><WorkRow item={i} names={new Map()} open={() => navigate('#work='+i.id)}/></div>)}</div>}
-    </>}
-  </section>;
-}
-
-/**
- * One work item waiting for the owner in the Inbox: where it is, then its briefing and the decision itself, so the
- * owner answers here without opening the item.
- */
-export function WorkInboxItem({item, room, openWork, openPlan, initialPlan}: {openPlan?: ((roomId: string, planId: string) => void) | undefined; initialPlan?: WorkPlan | undefined; item: WorkItem; room?: string; openWork: (id: string) => void; changed?: () => void}) {
-  const status = item.pending ? PENDING[item.pending.kind] : STATE[item.state];
-  const participants = useParticipants(item.roomId);
-  // Where the item is, so the owner knows which room and plan item asks: "Synauta 0.4.2 · #10 · make 2".
-  const where = [room, item.planTitle, itemStep(item), participants.find(p => p.id === (item.currentParticipantId ?? item.lastParticipantId))?.displayName ?? item.turnAgent].filter(Boolean).join(' · ');
-  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{where && <div className="work-room">{where}</div>}<strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
-    <small className="muted"> · waiting since {ago(item.updatedAt)}</small> <button className="small-button" onClick={() => openWork(item.id)}>{item.playbook === 'plan' ? 'Open planning turn' : item.playbook === 'lead' ? 'Open lead turn' : 'Open work item'}</button>
-      {item.planId && openPlan && <button className="small-button" onClick={() => openPlan(item.roomId, item.planId!)}>Open plan</button>}</div>
-    <WorkItemDetail id={item.id} initial={item} {...initialPlan ? {initialPlan} : {}} participants={participants} back={() => openWork(item.id)} gateOnly/></div>;
-}
-/** Work items and work plans waiting for the owner, for the Inbox. */
-export function WorkInbox({items, plans, openWork, openRoom, openPlan}: {items: WorkItem[]; plans: WorkPlan[]; openWork: (id: string) => void; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
-  const [rooms, setRooms] = useState<Map<string, string>>(new Map());
-  useEffect(() => { void api<Room[]>('/v1/rooms').then(list => setRooms(new Map(list.map(room => [room.id, room.title]))), () => {}); }, []);
-  const {waitingItems: waiting, waitingPlans: visiblePlans} = pendingWork(items, plans);
-  if (!waiting.length && !visiblePlans.length) return null;
-  return <>
-    {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} openPlan={openPlan} initialPlan={plans.find(p => p.id === item.planId)} {...rooms.has(item.roomId) ? {room: rooms.get(item.roomId)!} : {}} openWork={openWork}/>)}</section>}
-    {visiblePlans.length > 0 && <section className="inbox-section"><h2>Plans</h2>{visiblePlans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...rooms.has(plan.roomId) ? {room: rooms.get(plan.roomId)!} : {}} {...openRoom ? {openRoom} : {}} {...openPlan ? {openPlan} : {}}/>)}</section>}
-  </>;
-}
-export function PlanInboxItem({plan, room, openRoom, openPlan}: {plan: WorkPlan; room?: string; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
-  const open = () => openPlan ? openPlan(plan.roomId, plan.id) : openRoom?.(plan.roomId);
-  const participants = useParticipants(plan.roomId);
-  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{room && <div className="work-room">{room}</div>}<strong>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
-    <small className="muted"> · {plan.state === 'paused' ? 'paused' : 'updated'} {ago(plan.updatedAt)}</small> {(openPlan || openRoom) && <button className="small-button" onClick={open}>Open plan</button>}</div>
-    <PlanDetail id={plan.id} initial={plan} participants={participants} back={open} openItem={open} gateOnly/></div>;
-}
-
-function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
+export function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
   return <ItemForm participants={participants} cancel={cancel} submitLabel="Start work" busyLabel="Starting…" submit={async body => created((await api<WorkItem>(`/v1/rooms/${room.id}/work`, 'POST', body)).id)}/>;
 }
 
@@ -331,20 +156,20 @@ function keepUnshown(spec: WorkItemInput, body: Partial<WorkItemInput>) {
   return {...body, messageIds: spec.messageIds, attachmentIds: spec.attachmentIds, limits: {...spec.limits, ...body.limits}};
 }
 
-const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', completed: 'Completed', stopped: 'Stopped'};
-const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : status === 'blocked' ? 'Blocked' : STATE[status];
+export const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', completed: 'Completed', stopped: 'Stopped'};
+export const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : status === 'blocked' ? 'Blocked' : STATE[status];
 /** Runs a stopped or failed plan item again, after the owner picks its agents. */
 function RerunItem({planId, item, participants, busy, act}: {planId: string; item: WorkPlan['items'][number]; participants: RoomParticipant[]; busy: boolean; act: (fn: () => Promise<unknown>) => Promise<void>}) {
   const [open, setOpen] = useState(false);
   const [maker, setMaker] = useState(item.spec.makerId ?? ''), [reviewer, setReviewer] = useState(item.spec.reviewerIds[0] ?? '');
   const agents = participants.filter(p => p.enabled);
   const review = item.spec.playbook === 'review';
-  if (!open) return <div className="form-actions"><button className="primary" disabled={busy} onClick={() => setOpen(true)}>Run #{item.position} again…</button></div>;
+  if (!open) return <div className="form-actions"><button className="primary" disabled={busy} onClick={() => setOpen(true)}>Run {item.code} again…</button></div>;
   const reviewers = [reviewer, ...item.spec.reviewerIds.slice(1)].filter((v, n, all) => v && all.indexOf(v) === n);
   const choose = (value: string, set: (v: string) => void, label: string) => <label>{label}<select value={value} onChange={e => set(e.target.value)}>
     {agents.map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>;
   return <form className="work-gate rerun-form" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${planId}/items/${item.id}/rerun`, 'POST', agents.length ? {...review ? {} : {makerId: maker}, reviewerIds: reviewers} : {})).then(() => setOpen(false)); }}>
-    <strong>Run #{item.position} again</strong>
+    <strong>Run {item.code} again</strong>
     <small className="muted">The earlier attempt stays in the history. Items that depend on this one wait for it again.</small>
     {agents.length > 0 && <div className="rerun-agents">{!review && choose(maker, setMaker, 'Maker')}{choose(reviewer, setReviewer, 'Reviewer')}</div>}
     {!review && maker && reviewers.includes(maker) && <p className="error">The maker cannot also review the work.</p>}
@@ -408,7 +233,7 @@ function MilestoneField({item, busy, save}: {item: WorkPlan['items'][number]; bu
     <button disabled={busy || value.trim() === (item.milestone ?? '')}>Save milestone</button></form>;
 }
 
-function NewPlan({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
+export function NewPlan({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
   const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [planner, setPlanner] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [autonomy, setAutonomy] = useState<WorkPlan['autonomy']>('milestones');
   const agents = participants.filter(p => p.enabled);
@@ -429,11 +254,13 @@ function NewPlan({room, participants, cancel, created}: {room: Room; participant
 // A planner can also stop with a question or a sign-in before proposing anything.
 
 
-export function PlanDetail({id, participants, back, openItem, gateOnly = false, initial, items}: {items?: WorkItem[] | undefined; id: string; participants: RoomParticipant[]; back: () => void; openItem: (id: string) => void; gateOnly?: boolean; initial?: WorkPlan}) {
+export function PlanDetail({id, participants, back, openItem, gateOnly = false, initial, items, initialItem = null}: {items?: WorkItem[] | undefined; /** An item of the plan to open and show at once. */ initialItem?: string | null; id: string; participants: RoomParticipant[]; back: () => void; openItem: (id: string) => void; gateOnly?: boolean; initial?: WorkPlan}) {
   const revisionId = useDecisionRevision();
   const [plan, setPlan] = useState<WorkPlan | null>(initial ?? null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [editing, setEditing] = useState<'new' | string | null>(null), [open, setOpen] = useState<string | null>(null);
+  const [editing, setEditing] = useState<'new' | string | null>(null), [open, setOpen] = useState<string | null>(initialItem);
+  const shown = useRef<HTMLLIElement>(null), loaded = Boolean(plan);
+  useEffect(() => { if (initialItem && loaded) { shown.current?.scrollIntoView({block: 'start'}); shown.current?.querySelector<HTMLElement>('.plan-item-title')?.focus({preventScroll: true}); } }, [initialItem, loaded]);
   const [error, setError] = useState('');
   const decisionId = plan?.decision?.decisionId;
   const {note: revision, setNote: setRevision, busy, run} = useDecision(decisionId ?? 'plan/' + id);
@@ -445,12 +272,19 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     const value = await api<WorkPlan>(`/v1/plans/${id}`);
     if (version === reading.current) setPlan(value);
   }, [id]);
-  useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load, revisionId]);
+  useEffect(() => {
+    if (gateOnly && initial) { setPlan(initial); return; }
+    return pollVisible(() => load().catch(e => setError(errorText(e))));
+  }, [load, revisionId, gateOnly, initial]);
   useEffect(() => setExtend(null), [decisionId]);
   const act = async (fn: () => Promise<unknown>) => {
     await run(fn, setError);
   };
-  if (!plan) return gateOnly ? <p className="muted">{error || 'Loading…'}</p> : <div className="work-detail"><button className="text-button" onClick={back}>← Room work</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  /** An answer to what the plan asks: once the server took it, the wait is over on every page. */
+  const answerWait = async (fn: () => Promise<unknown>) => {
+    await run(fn, setError, decisionId);
+  };
+  if (!plan) return gateOnly ? <p className="muted">{error || 'Loading…'}</p> : <div className="work-detail"><button className="text-button" onClick={back}>← Room</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
   const name = (pid?: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '—';
   const editable = plan.state !== 'stopped';
   const item = editing && editing !== 'new' ? plan.items.find(i => i.id === editing) : undefined;
@@ -472,24 +306,24 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
   const derived = planningWait || plan.items.some(i => ['waiting_for_you', 'ready_for_you'].includes(i.status)) || plan.waitingFor === 'lead' || plan.waitingFor === 'split';
   const planGate = (plan.decision || ended.length > 0 || (!derived && (plan.pending || plan.briefing))) && <div className="work-gate">
       {plan.decision ? <DecisionFrame kind="plan" id={plan.id} roomId={plan.roomId} decisionId={decisionId} busy={busy} step={planNeeds(plan)}
-        evidence={plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}>
-      {revisionNeeded && <textarea aria-label="Changes for the planner" value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="Write a note to ask for changes"/>}
-      {plan.decision?.options.some(o => o.action === 'answer') && <textarea className="decision-note" value={answer} onChange={e => setAnswer(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, then choose the option it is closest to"/>}
-      {!extend && <DecisionCardView roomId={plan.roomId} card={plan.decision} busy={busy}
+        evidence={plan.briefing && <BriefingCard question={plan.decision.question} briefing={plan.briefing} name={name}/>}>
+      {!extend && <DecisionCardView roomId={plan.roomId} asked={asksInstead(plan.briefing)} card={plan.decision} busy={busy} input={<>
+          {revisionNeeded && <textarea aria-label="Changes for the planner" value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="Write a note to ask for changes"/>}
+          {plan.decision.options.some(o => o.action === 'answer') && <textarea aria-label="Your answer" className="decision-note" value={answer} onChange={e => setAnswer(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, then choose the option it is closest to"/>}</>}
         secondaryActions={plan.decision.options.some(o => o.action === 'answer') &&
-          <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume', decisionId}))}>Resume without answering</button>} note={revision} choose={(action, label) => {
-        if (action === 'answer') void act(() => api(`/v1/plans/${id}/answer`, 'POST', {note: answer.trim() ? `${label}: ${answer.trim()}` : label, decisionId, ...plan.leadQuestionId ? {questionId: plan.leadQuestionId} : {}}));
-        else if (action === 'resume' || action === 'accept') void act(() => api(`/v1/plans/${id}/control`, 'POST', {action, decisionId}));
-        else if (action === 'stop') { if (window.confirm('Stop this plan? No further items start.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop', decisionId})); }
-        else if (action === 'revise') void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision, decisionId}));
+          <button disabled={busy} onClick={() => void answerWait(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume', decisionId}))}>Resume without answering</button>} note={revision} choose={(action, label) => {
+        if (action === 'answer') void answerWait(() => api(`/v1/plans/${id}/answer`, 'POST', {note: answer.trim() ? `${label}: ${answer.trim()}` : label, decisionId, ...plan.leadQuestionId ? {questionId: plan.leadQuestionId} : {}}));
+        else if (action === 'resume' || action === 'accept') void answerWait(() => api(`/v1/plans/${id}/control`, 'POST', {action, decisionId}));
+        else if (action === 'stop') { if (window.confirm('Stop this plan? No further items start.')) void answerWait(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop', decisionId})); }
+        else if (action === 'revise') void answerWait(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision, decisionId}));
         else if (action === 'extend') setExtend(planExtension(plan));
       }}/>}
       </DecisionFrame> : !derived && plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
       {editable && ended.length > 0 && <div className="plan-ended">{ended.map(i => <div key={i.id} className="plan-ended-item">
-        <span>#{i.position} {i.spec.title} <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
+        <span><Code code={i.code}/>{i.spec.title} <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
         <RerunItem planId={id} item={i} participants={participants} busy={busy} act={act}/></div>)}</div>}
       {plan.pending && (!derived || plan.decision) && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>;
-  const planExtend = extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/extend`, 'POST', {decisionId, seconds: Math.round(extend.hours * 3600), costUsd: extend.cost.trim() ? Number(extend.cost) : null})).then(() => setExtend(null)); }}>
+  const planExtend = extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void (plan.decision?.options.some(o => o.action === 'extend') ? answerWait : act)(() => api(`/v1/plans/${id}/extend`, 'POST', {decisionId, seconds: Math.round(extend.hours * 3600), costUsd: extend.cost.trim() ? Number(extend.cost) : null})).then(() => setExtend(null)); }}>
       <strong>Plan allowance</strong>
       <div className="work-limits"><label>Execution hours<NumberInput min={0.1} max={336} step="any" value={extend.hours} onValue={value => setExtend({...extend, hours: value})}/></label>
         <label>Cost limit for metered agents (USD)<input type="number" min={0} max={100000} step="any" value={extend.cost} placeholder="No limit" onChange={e => setExtend({...extend, cost: e.target.value})}/></label></div>
@@ -509,13 +343,15 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
   if (gateOnly) return <div className="inbox-gate">{error && <p className="error" role="alert">{error}</p>}{planGate}{planExtend}{itemGates}{!hasGate && <p className="muted">Done. The plan continues.</p>}</div>;
   const toggle = (itemId: string) => setChecked(prev => toggleChecked(prev, itemId));
   return <div className="work-detail">
-    <div className="work-detail-head"><button className="text-button" onClick={back}>← Room work</button></div>
-    <h2>Plan · {plan.title}</h2>
-    <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {planProgressText(plan, items)} · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
+    <div className="work-detail-head"><button className="text-button" onClick={back}>← Room</button></div>
+    <h2>Plan · <Code code={plan.code}/>{plan.title}</h2>
+    <p className="muted">{(!plan.decision || plan.outcome !== 'needs_you') && <OutcomeBadge outcome={plan.outcome}/>} {PLAN_STATE[plan.state]} · {planProgressText(plan, items)} · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
     {planGate}{planExtend}{itemGates}
     <strong>Room delegation · applies to all plans in this room</strong>
     <DelegationField value={plan.delegation} disabled={busy} change={delegation => void act(() => api(`/v1/rooms/${plan.roomId}`, 'PATCH', {delegation}))}/>
+    {editable && <label className="check"><input type="checkbox" checked={Boolean(plan.finalApproval)} disabled={busy}
+      onChange={e => { const finalApproval = e.target.checked; void act(() => api(`/v1/plans/${id}`, 'PATCH', {finalApproval})); }}/> Ask me for final approval after every selected item is completed</label>}
     {editable && !plan.delegation?.enabled && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
     {Boolean(plan.roomChecksNotRequired?.length) && <p className="muted">Room checks not required: {plan.roomChecksNotRequired?.join(', ')}.</p>}
     {editable && <NotRequiredField key={plan.checksNotRequired.join('\n')} names={plan.checksNotRequired} busy={busy} scope="this plan's items" save={checksNotRequired => act(() => api(`/v1/plans/${id}`, 'PATCH', {checksNotRequired}))}/>}
@@ -549,10 +385,10 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
       {plan.state !== 'draft' && !plan.decision?.options.some(o => o.action === 'stop') && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop', decisionId})); }}>Stop plan</button>}
       </div></details>}
     </div>
-    <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
+    <ol className="plan-items">{plan.items.map(i => <li key={i.id} ref={i.id === initialItem ? shown : null} className={`plan-item ${i.status}`}>
       <div className="plan-item-head">
         {showSelection && selection.selectable.includes(i) ? <input type="checkbox" aria-label={`Select ${i.spec.title}`} checked={checked.has(i.id)} onChange={() => toggle(i.id)}/> : <span className="plan-item-mark" aria-hidden="true">{i.status === 'accepted' ? '✓' : i.workItemId ? '•' : i.selected ? '○' : ''}</span>}
-        <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
+        <button className="text-button plan-item-title" aria-expanded={open === i.id} onClick={() => setOpen(open === i.id ? null : i.id)}><strong><Code code={i.code}/>{i.spec.title}</strong></button>
         <span><OutcomeBadge outcome={i.outcome}/> <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
       </div>
       <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : i.origin === 'lead' ? ' · added by the lead' : ''}{i.waived ? ' · others go on without it' : ''}{i.milestone ? ' · milestone' : ''}</small>
@@ -585,7 +421,7 @@ const PLAN_EVENT: Record<string, string> = {created: 'Plan created', changed: 'P
 /** What was done to a plan and by whom, latest first (v0.4.4). Work the server did by itself is not in it. */
 export function PlanEvents({events, plan}: {events: WorkEvent[]; plan: Pick<WorkPlan, 'items'>}) {
   const about = (e: WorkEvent) => e.type === 'started' && Array.isArray(e.detail.itemIds)
-    ? plan.items.filter(i => (e.detail.itemIds as unknown[]).includes(i.id)).map(i => `#${i.position} ${i.spec.title}`).join(', ')
+    ? plan.items.filter(i => (e.detail.itemIds as unknown[]).includes(i.id)).map(i => `${i.code} ${i.spec.title}`).join(', ')
     : String(e.detail.title ?? e.detail.note ?? '');
   return <ol className="plan-history">{events.slice().reverse().map(e => <li key={e.id}><strong>{PLAN_EVENT[e.type] ?? e.type.replaceAll('_', ' ')}</strong>{about(e) && <span>: {about(e)}</span>}
     <small className="muted">{e.actor ? <ActedBy actor={e.actor}/> : 'by you'} · {ago(e.createdAt)}</small></li>)}</ol>;
@@ -631,17 +467,17 @@ export function PlanSelectionBar({selection, busy, selectAll, unselectAll}: {sel
     <span className="muted" aria-live="polite">{selection.state === 'none' ? `None of ${total} proposed items chosen` : selection.state === 'all' ? `All ${total} proposed items chosen` : `${on} of ${total} proposed items chosen`}{others ? `, and ${others} other${others === 1 ? '' : 's'} you chose` : ''}</span>
   </div>;
 }
-/** "Depends on 1, 3": the plan positions of an item's dependencies. */
+/** "Depends on WEB-1, WEB-3": the codes of an item's dependencies, in plan order. */
 export function dependencies(plan: WorkPlan, item: PlanItem) {
-  const positions = item.dependsOn.map(d => plan.items.find(i => i.id === d)?.position).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
-  return positions.length ? ` · depends on ${positions.join(', ')}` : '';
+  const codes = plan.items.filter(i => item.dependsOn.includes(i.id)).map(i => i.code);
+  return codes.length ? ` · depends on ${codes.join(', ')}` : '';
 }
 /** Which items must be accepted first, and whether the item may run beside the one-at-a-time order. */
 function DependencyFields({plan, item, busy, save}: {plan: WorkPlan; item: PlanItem; busy: boolean; save: (change: {dependsOn?: string[]; independent?: boolean}) => Promise<void>}) {
   const [deps, setDeps] = useState<string[]>(item.dependsOn);
   const others = plan.items.filter(i => i.id !== item.id);
   return <fieldset className="plan-dependencies"><legend>Depends on</legend>
-    {others.length === 0 ? <p className="muted">No other items.</p> : others.map(o => <label key={o.id} className="check"><input type="checkbox" checked={deps.includes(o.id)} onChange={e => setDeps(e.target.checked ? [...deps, o.id] : deps.filter(d => d !== o.id))}/> {o.position}. {o.spec.title}</label>)}
+    {others.length === 0 ? <p className="muted">No other items.</p> : others.map(o => <label key={o.id} className="check"><input type="checkbox" checked={deps.includes(o.id)} onChange={e => setDeps(e.target.checked ? [...deps, o.id] : deps.filter(d => d !== o.id))}/> <Code code={o.code}/>{o.spec.title}</label>)}
     <label className="check"><input type="checkbox" checked={item.independent} disabled={busy} onChange={e => void save({independent: e.target.checked})}/> Can run independently: start as soon as its dependencies are accepted, beside other items made by other agents</label>
     <button type="button" disabled={busy || JSON.stringify([...deps].sort()) === JSON.stringify([...item.dependsOn].sort())} onClick={() => void save({dependsOn: deps})}>Save dependencies</button>
   </fieldset>;
@@ -676,7 +512,7 @@ function ResultView({result, plan, acceptance = []}: {result: TurnResultInput; p
       {result.items.length > 0 && <><p><strong>Added items</strong></p><ProposedList items={result.items} plan={plan}/></>}{result.ask && <p className="pre"><strong>Asked you:</strong> {result.ask.question}</p>}<Outputs outputs={result.outputs}/></div>;
   }
 }
-const DECIDED: Record<string, string> = {accept: 'Accepted', send_back: 'Sent back', answer: 'Answered', stop: 'Stopped'};
+const DECIDED: Record<string, string> = {accept: 'Accepted', send_back: 'Sent back', answer: 'Answered', stop: 'Stopped', ask_again: 'Had the agent ask again', refuse_step: 'Refused a step'};
 /** What an assistant decided or changed about a work item (v0.4.4); its notes are among the notes. */
 export function AssistantEvents({events, name}: {events: WorkEvent[]; name: (id: string | null) => string}) {
   const shown = events.filter(e => e.actor && e.type !== 'note');
@@ -709,11 +545,12 @@ export function IntegrationView({integration: i}: {integration: FinishIntegratio
 const FINISH_STATE: Record<NonNullable<WorkItem['finishStatus']>['state'], string> = {queued: 'Queued', running: 'Running', blocked: 'Blocked', failed: 'Failed', succeeded: 'Succeeded'};
 const ATTEMPT: Record<NonNullable<WorkItem['finishStatus']>['attempts'][number]['outcome'], string> = {integrated: 'Integrated', checks_blocking: 'Checks block', blocked: 'Stopped', question: 'Question', failed: 'Ended without a result', rejected: 'Result not accepted'};
 /** Where the finish stands (finish-recovery): its state, issues with required checks first, what to do next, and earlier attempts. */
-export function FinishStatusPanel({status}: {status: NonNullable<WorkItem['finishStatus']>}) {
+export function FinishStatusPanel({status, missed = 0}: {status: NonNullable<WorkItem['finishStatus']>; /** Steps of its turns that nobody answered. */ missed?: number}) {
   return <div className={`work-section finish-status finish-${status.state}`}>
     <strong>Finish: {FINISH_STATE[status.state]}</strong>{status.attempt > 1 && <small className="muted"> · attempt {status.attempt}</small>}
     {status.issues.length > 0 && <ul className="finish-issues">{status.issues.map((i, n) => <li key={n} className={`finish-issue ${i.kind}`}>{i.kind === 'check' && <span className="severity high">required check</span>} {i.text}</li>)}</ul>}
     <p><strong>Next:</strong> {status.next}</p>
+    {missed > 0 && status.attempts.length > 0 && <AgentAccount name="The agent" missed={missed}/>}
     {status.attempts.length > 0 && <details><summary>{status.attempts.length < status.attempt ? `Recent finish attempts (last ${status.attempts.length} of ${status.attempt})` : `Finish attempts (${status.attempts.length})`}</summary>
       <ol>{status.attempts.map(a => <li key={a.attempt} value={a.attempt}>{ATTEMPT[a.outcome]}: {a.detail}</li>)}</ol></details>}
   </div>;
@@ -724,12 +561,17 @@ export function outputText(o: Output) {
     : o.kind === 'file' ? `${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'attachment' ? 'Attached file' : o.label ?? o.url;
 }
 /** Outputs, each with its external checks when any were reported (Q2): `checks[i]` belongs to `outputs[i]`. */
-export function Outputs({outputs, checks = []}: {outputs: Output[]; checks?: CheckRow[][]}) {
+export function Outputs({outputs, checks = [], blockingListed = false}: {outputs: Output[]; checks?: CheckRow[][]; blockingListed?: boolean}) {
   if (!outputs.length) return null;
-  return <ul className="outputs">{outputs.map((o, i) => <li key={i}><OutputLink output={o}/>{checks[i]?.length ? <ExternalChecks checks={checks[i]}/> : null}</li>)}</ul>;
+  return <ul className="outputs">{outputs.map((o, i) => <li key={i}><OutputLink output={o}/>{checks[i]?.length ? <ExternalChecks checks={checks[i]} blockingListed={blockingListed}/> : null}</li>)}</ul>;
+}
+/** A file of the room: with its name and a preview of a picture when the page has read it, otherwise a link that opens it. */
+function AttachedOutput({id}: {id: string}) {
+  const file = useContext(KnownFiles).get(id);
+  return file ? <AttachmentList files={[file]}/> : <a href={`/v1/attachments/${id}?preview=1`} className="button" target="_blank" rel="noopener noreferrer">Open attached file</a>;
 }
 function OutputLink({output: o}: {output: Output}) {
-  return o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`} className="button" download>Download attached file</a>
+  return o.kind === 'attachment' ? <AttachedOutput id={o.attachmentId}/>
     // A stored URL with a credential is never linked or shown (Q2).
     : (o.kind === 'link' || o.kind === 'pull_request') && credentialInUrl(o.url) ? <span className="muted">{o.kind === 'pull_request' ? 'Pull request' : 'Link'} hidden: its URL carries a credential</span>
     : o.kind === 'link' || o.kind === 'pull_request' ? <a href={o.url} target="_blank" rel="noopener noreferrer" className="button">Open {o.kind === 'pull_request' && !o.label ? `Pull request ${o.url}` : outputText(o)}</a>
@@ -745,8 +587,10 @@ export type CheckRow = {name: string; system?: string | null | undefined; status
   required?: boolean; blocking?: boolean; blockingReason?: string | null;
   supersedes?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
   supersededBy?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
-  waived?: {note: string; at: string; status: CheckRow['status']} | null};
-export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'};
+  waived?: {note: string; at: string; status: CheckRow['status']} | null;
+  /** What the check's system says about when it runs the check, and why the check no longer blocks after a merge. */
+  applicability?: WorkItem['externalChecks'][number]['applicability'] | undefined; settled?: WorkItem['externalChecks'][number]['settled']};
+export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', not_applicable: 'Does not run here', passing: 'Passing'};
 const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
 /** A result's external checks, by output. */
 export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>): CheckRow[][] {
@@ -789,14 +633,51 @@ export function supersedesText(s: NonNullable<CheckRow['supersedes']>): string {
   return `Replaces the ${CHECK_STATUS[s.status].toLowerCase()} report read ${new Date(s.observedAt).toLocaleString()} by the ${s.reportedBy} in round ${s.round}.`;
 }
 /** The owner's acceptance gate lists blocking checks first, before criteria not met (Q2). */
-export function BlockingChecks({checks}: {checks: WorkItem['blockingChecks']}) {
+export function BlockingChecks({checks, canAccept = true}: {checks: WorkItem['blockingChecks']; canAccept?: boolean}) {
   if (!checks?.length) return null;
-  return <div className="work-unmet work-blocking"><strong>{checks.length === 1 ? 'A required check blocks completion' : `${checks.length} required checks block completion`}. If you accept now, you waive {checks.length === 1 ? 'it' : 'them'} with your note:</strong>
+  return <div className="work-unmet work-blocking"><strong>{checks.length === 1 ? 'A required check blocks completion' : `${checks.length} required checks block completion`}.{canAccept && <> If you accept now, you waive {checks.length === 1 ? 'it' : 'them'} with your note:</>}</strong>
     <ul>{checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i}><span className={`check-status ${c.status}`}>{c.current ? CHECK_STATUS[c.status] : 'Stale'}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check · {c.name}</a> : c.name} <small className="muted">on {outputText(c.output)}: {c.blockingReason}</small></li>; })}</ul></div>;
 }
-/** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
-export function ExternalChecks({checks}: {checks: CheckRow[]}) {
-  return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
+/** When a check's system runs it, as its configuration at the commit says. */
+function Applicability({of: a}: {of: {workflow: string; job: string; runsFor: string[]}}) {
+  return <>The job {a.job} in <code>{a.workflow}</code> at that commit runs only for: {a.runsFor.join(', ')}.</>;
+}
+type SettledCheck = {name: string; integratedRevision: string; reviewedRevision: string; observedAt: string; reportedBy: string; system: string; workflow: string; job: string; runsFor: string[]};
+/** The history of checks that do not run after a merge and were settled by their result on the reviewed commit. */
+export function SettledChecks({events}: {events: WorkEvent[]}) {
+  const shown = events.filter(e => e.type === 'checks_settled');
+  return shown.length ? <div className="work-notes"><strong>Checks settled after the merge</strong>
+    {shown.flatMap(e => (e.detail.checks as SettledCheck[]).map(c => <p key={`${e.id} ${c.name}`}>{c.name} ({c.system}) does not run on the merged commit <code>{c.integratedRevision.slice(0, 12)}</code>. It passed on the reviewed commit <code>{c.reviewedRevision.slice(0, 12)}</code>, read {new Date(c.observedAt).toLocaleString()} by the {c.reportedBy} and stored at acceptance. <Applicability of={c}/> <small className="muted">{ago(e.createdAt)}</small></p>))}</div> : null;
+}
+/** An older result that no longer counts: a newer one replaced it, or it is of an earlier version. */
+const earlierResult = (c: CheckRow) => !c.blocking && (Boolean(c.supersededBy) || (c.current === false && !c.commitUnknown));
+/** A check the owner may have to do something about. Passing, waived and exempt checks are not. */
+const needsAttention = (c: CheckRow) => Boolean(c.blocking) || (!earlierResult(c) && !c.waived && c.required !== false && !c.settled
+  && (Boolean(c.commitUnknown) || (c.status !== 'passing' && c.status !== 'not_applicable')));
+/** The checks of one output in a sentence, without results that no longer count. */
+export function checksSummary(checks: CheckRow[]): string {
+  const counted = checks.filter(c => !earlierResult(c)), n = counted.length;
+  if (!n) return 'No check result for this version';
+  if (counted.every(c => c.status === 'passing' && c.current !== false && !c.commitUnknown)) return n === 1 ? 'The check passed' : `All ${n} checks passed`;
+  return `Checks: ${checksRollup(counted)}`;
+}
+/**
+ * External checks of one output (Q2): a sentence, the checks that need attention, and the others folded.
+ * `blockingListed`: the card already names the blocking checks above, so they are folded here too.
+ */
+export function ExternalChecks({checks, blockingListed = false}: {checks: CheckRow[]; blockingListed?: boolean}) {
+  const shown = checks.filter(c => needsAttention(c) && !(blockingListed && c.blocking)), earlier = checks.filter(earlierResult);
+  const others = checks.filter(c => !shown.includes(c) && !earlier.includes(c));
+  const count = (n: number, one: string) => n ? `${n} ${one}${n === 1 ? '' : 's'}` : '';
+  return <div className="external-checks"><small className="muted">{checksSummary(checks)}</small>
+    {shown.length > 0 && <CheckRows checks={shown}/>}
+    {others.length + earlier.length > 0 && <details><summary>Show {[count(others.length, shown.length ? 'other check' : 'check'), count(earlier.length, 'earlier result')].filter(Boolean).join(' and ')}</summary>
+      {others.length > 0 && <CheckRows checks={others}/>}
+      {earlier.length > 0 && <><small className="muted">Earlier results, which no longer count:</small><CheckRows checks={earlier}/></>}</details>}</div>;
+}
+/** Each check with its status, name, link, commit, when it was read, and what failed. */
+function CheckRows({checks}: {checks: CheckRow[]}) {
+  return <ul>
     {checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i} className={c.current === false ? 'stale' : undefined}>
       <span className={`check-status ${c.status}`}>{CHECK_STATUS[c.status]}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check · {c.name}</a> : c.name}
       {c.system && <small className="muted"> · {c.system}</small>}{c.revision ? <> <code>{c.revision.slice(0, 12)}</code></> : c.commitUnknown ? <small className="muted"> · commit unknown</small> : null}
@@ -805,16 +686,18 @@ export function ExternalChecks({checks}: {checks: CheckRow[]}) {
       {c.required === false && <> <span className="check-stale">Not required</span></>}
       {c.blocking && <> <span className="check-blocking">Blocks completion</span></>}
       {c.summary && <div className="muted pre">{c.summary}</div>}
+      {c.applicability && <div className="muted"><Applicability of={c.applicability}/></div>}
+      {c.settled && <div className="muted">Settled without asking you: it passed on the reviewed commit <code>{c.settled.reviewedRevision.slice(0, 12)}</code>, as stored when the work was accepted.</div>}
       {c.waived && <div className="muted">Waived by you {new Date(c.waived.at).toLocaleString()} while {c.waived.status}: {c.waived.note}</div>}
-      {c.supersedes && <div className="muted">{supersedesText(c.supersedes)}</div>}
+      {c.supersedes && c.supersedes.status !== c.status && <div className="muted">{supersedesText(c.supersedes)}</div>}
       {c.supersededBy && <div className="muted">{`Replaced by the ${CHECK_STATUS[c.supersededBy.status].toLowerCase()} report read ${new Date(c.supersededBy.observedAt).toLocaleString()} by the ${c.supersededBy.reportedBy} in round ${c.supersededBy.round}; it no longer blocks.`}</div>}
       {c.commitUnknown && !c.staleReason ? <div className="muted">The commit is named by a shortened id, so this check cannot be matched to a commit.</div>
-        : c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
+        : c.current === false && c.staleReason && !c.supersededBy && <div className="muted">{c.staleReason}</div>}
     </li>; })}
-  </ul></div>;
+  </ul>;
 }
 
-export function WorkItemDetail({id, participants, back, openRoom, backLabel = '← Work', gateOnly = false, initial, initialPlan}: {initialPlan?: WorkPlan; id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void; backLabel?: string; gateOnly?: boolean; initial?: WorkItem | undefined}) {
+export function WorkItemDetail({id, participants, back, openRoom, backLabel = '← Room', gateOnly = false, initial, initialPlan}: {initialPlan?: WorkPlan; id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void; backLabel?: string; gateOnly?: boolean; initial?: WorkItem | undefined}) {
   const revisionId = useDecisionRevision();
   // The Inbox already has the item: show its decision at once, then read the rest.
   const [detail, setDetail] = useState<Detail | null>(initial ? {item: initial, turns: [], events: []} : null);
@@ -829,6 +712,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const plan = initialPlan ?? parent;
   const embedded = Boolean(initialPlan);
   const [refreshError, setRefreshError] = useState('');
+  const [steps, reloadSteps] = usePendingSteps(!gateOnly);
   // A slow poll started before renewal must not put the previous card back.
   const reading = useRef(0);
   const load = useCallback(async () => {
@@ -844,17 +728,19 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   }, [id, embedded]);
   useEffect(() => {
     let active = true;
-    let timer: number;
-    async function refresh() {
-      try { await load(); }
-      catch (e) { if (active) setRefreshError(errorText(e)); }
-      if (active) timer = window.setTimeout(() => void refresh(), 4000);
-    }
-    void refresh();
-    return () => { active = false; clearTimeout(timer); };
-  }, [load, revisionId]);
+    const read = () => load().catch(e => { if (active) setRefreshError(errorText(e)); });
+    // Expanded waits already get the current item from the Inbox. Read history once per decision.
+    if (gateOnly) { void read(); return () => { active = false; }; }
+    const stop = pollVisible(read);
+    return () => { active = false; stop(); };
+  }, [load, revisionId, gateOnly]);
+  useEffect(() => { if (gateOnly && initial) setDetail(old => old && {...old,item:initial}); }, [gateOnly,initial]);
   const act = async (fn: () => Promise<unknown>) => {
     await run(fn, setError);
+  };
+  /** The owner's answer to what the item waits for: once the server took it, the wait is over on every page. */
+  const answerWait = async (fn: () => Promise<unknown>) => {
+    await run(fn, setError, decisionId);
   };
   // A deliberate visit to the item opens its deferred sign-in. Merely listing cards
   // (including a plan's embedded children) never starts or renews a request.
@@ -862,8 +748,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const signIn = detail?.item.id === id ? detail.item.signIn : null;
   const now = useCountdown(signIn?.expiresAt);
   const renewSignIn = () => {
-    if (signIn) void act(() => api(`/v1/work/${id}/decision`, 'POST',
-      {decision: 'answer', decisionId, signIn: {requestId: signIn.requestId, outcome: 'renew'}}));
+    if (signIn) void run(() => api(`/v1/work/${id}/decision`, 'POST',
+      {decision: 'answer', decisionId, signIn: {requestId: signIn.requestId, outcome: 'renew'}}), setError, signIn.flow === 'link' ? decisionId : undefined);
   };
   useEffect(() => {
     if (!gateOnly && signIn?.deferred && opened.current !== signIn.requestId) {
@@ -883,15 +769,18 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
   // Accepting while required checks block waives each of them, with the owner's note (Q2).
   const blocking = item.blockingChecks ?? [];
-  const waives = (decision: string) => decision === 'accept' && blocking.length > 0 && !['approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
-  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => waives(decision) && !note.trim()
+  const card = item.decision ?? legacyItemCard(item);
+  const resultGate = !['permission', 'approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
+  const canAccept = resultGate && card.options.some(o => o.action === 'accept');
+  const waives = (decision: string) => canAccept && decision === 'accept' && blocking.length > 0;
+  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop' | 'ask_again' | 'refuse_step', text = note) => waives(decision) && !text.trim()
     ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
-    : act(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
+    : answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision, note: text, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
   // tool-sign-in: the owner answers the request they saw; a newer or ended request is refused by the server.
-  const answerSignIn = (outcome: 'completed' | 'declined') => item.signIn && act(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision: 'answer', signIn: {requestId: item.signIn!.requestId, outcome}}));
+  const answerSignIn = (outcome: 'completed' | 'declined') => item.signIn && answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision: 'answer', signIn: {requestId: item.signIn!.requestId, outcome}}));
   // The owner's decision gate: a question, a limit, a review to accept. Extend opens in it, with the gate's note.
   const gate = item.pending != null || item.state === 'ready_for_you';
-  const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {decisionId, rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
+  const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void (item.decision?.options.some(o => o.action === 'extend') ? answerWait : act)(() => api(`/v1/work/${id}/extend`, 'POST', {decisionId, rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
       <strong>Extend limits</strong>{gate && <small className="muted">{note.trim() ? 'Your note above is sent to the agents with the new limits.' : 'Add a note above to give the agents a direction.'}</small>}
       <div className="work-limits"><label title="Each added round adds two turns: a make and a review.">Rounds<NumberInput min={1} max={12} value={extend.rounds} onValue={value => setExtend({...extend, rounds: value, turns: Math.min(40, Math.max(extend.turns, item.limits.turns + 2 * (value - item.limits.rounds)))})}/></label>
         <label>Turns<NumberInput min={1} max={40} value={extend.turns} onValue={value => setExtend({...extend, turns: value})}/></label>
@@ -914,11 +803,12 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       <div className="form-actions"><button type="button" onClick={() => setReassign(null)}>Cancel</button><button className="primary" disabled={busy || !reassign.participantId}>Reassign</button></div>
     </form>;
   const sharedDecision = gate && pending?.kind !== 'approval_pending' && pending?.kind !== 'with_lead';
-  const card = item.decision ?? legacyItemCard(item);
+  const permission = pending?.kind === 'permission';
   const repeatsQuestion = pending?.detail === card.question ||
     (pending?.kind === 'question' && pending.options?.length && pending.detail.startsWith(card.question));
   const visibleCard = expired && !item.signIn?.expired
-    ? {...card, options: card.options.map(o => o.action === 'signed_in'
+    ? item.signIn?.flow === 'link' ? {...card, options: card.options.filter(o => o.action !== 'signed_in')}
+    : {...card, options: card.options.map(o => o.action === 'signed_in'
       ? {action: 'renew_sign_in' as const, label: 'Renew sign-in', leadsTo: 'Request a fresh sign-in.'} : o)}
     : card;
   const itemActions = open && !extend && !reassign && <div className="work-actions">
@@ -927,69 +817,104 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {(!gate || sharedDecision) && reassignButtons}
       {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop work item</button>}
     </div>;
+  const planEntry = plan?.items.find(i => i.workItemId === item.id);
   const proposal = pending?.kind === 'review_proposal' && plan?.planningItemId === item.id ? plan : null;
   const selected = new Set(chosen.split(',').filter(Boolean));
   const selection = proposal && planSelection(proposal, selected);
   const canStart = card.options.some(o => o.action === 'start_selected');
   const chooseItems = (ids: Set<string>) => setChosen([...ids].join(','));
   // The owner's decision for this item: shown on the item page and, alone, in the Inbox.
+  const missed = item.missedSteps ?? [];
+  // What the owner did refuse in the turn that just ended stands beside the steps nobody answered, each with its own outcome.
+  const lastTurn = turns.filter(t => t.state !== 'open').at(-1);
+  const refused = missed.length ? (lastTurn?.stepRequests ?? []).filter(step => step.outcome === 'refused') : [];
+  const speaker = name(item.briefing?.participantId ?? item.lastParticipantId ?? null) || item.turnAgent || 'The agent';
+  const question = pending?.kind === 'question';
+  const rawDetail = pending && pending.kind !== 'approval_pending' && !repeatsQuestion && pending.detail
+    ? <>{missed.length > 0 && <AgentAccount name={speaker} missed={missed.length}/>}<p className="pre">{pending.detail}</p></> : null;
+  const noteField = item.signIn ? null : permission
+    ? <PermissionNote><textarea aria-label="Note for the agent" value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder="Optional"/></PermissionNote>
+    : <>{question && pending.options?.length ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
+      <small className="muted">Pick an answer to fill it in below. Nothing is sent until you choose Answer.</small>
+      {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
+      <textarea aria-label={question ? 'Your answer' : 'Note for the agents'} value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={question ? 'Your answer' : 'Your own note for the agents'}/></>;
+  const unmet = canAccept && unmetCriteria(item).length > 0 && <div className="work-unmet">
+            <small><strong>If you accept now, you mark these criteria as met yourself:</strong></small>
+            <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>;
+  const evidence = <>
+          {item.briefing && <>{missed.length > 0 && item.briefing.source === 'agent' && <AgentAccount name={speaker} missed={missed.length}/>}
+            <BriefingCard question={card.answers?.length ? '' : item.decision?.question ?? ''} briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></>}
+          {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
+          {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
+          {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
+          {resultGate && !canAccept && <BlockingChecks checks={blocking} canAccept={false}/>}
+          {rawDetail && !permission && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
+  </>;
+  // The agent's ready answers: the question first, what explains it folded, and one click to answer.
+  const ready = card.answers?.length ? card.answers : null, language = item.briefing?.language ?? 'en';
+  const answers = ready && <ReadyAnswers answers={ready} steps={card.steps} other={card.options.find(o => o.action === 'answer')} choices={pending?.options} draftKey={key} language={language} busy={busy}
+    note={note} setNote={setNote} noteNeeded={waives('accept')} grantsNote={!missed.length} send={text => void answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision: 'answer', note: text}))}/>;
+  const reasons = card.options.map(({action, reasons, label, leadsTo, finding}) => {
+    if (!reasons?.length || (action !== 'accept' && action !== 'send_back')) return null;
+    const draftKey = key + '/reason/' + JSON.stringify([action, reasons, blocking.map(c => [c.outputKey, c.name, c.observedAt, c.status, c.revision])]);
+    return <section key={draftKey}>
+      <strong>{label}</strong> <small className="muted">{leadsTo}</small>
+      {finding && <blockquote>{finding}</blockquote>}
+      <ReadyAnswers answers={reasons} draftKey={draftKey} language={language} busy={busy} note={note} setNote={setNote}
+        grantsNote={false} send={text => void decide(action, text)}/>
+    </section>;
+  });
   const itemGate = gate && <div className="work-gate">
+      {item.decision?.notice && <p className="decision-notice" role="status"><strong>{item.decision.notice}</strong></p>}
       {!sharedDecision && <strong>{pending ? PENDING[pending.kind] : 'Awaiting acceptance'}</strong>}
-      {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
-      {pending && pending.kind !== 'approval_pending' && !repeatsQuestion && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
-      {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
-      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && <BlockingChecks checks={blocking}/>}
-      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && unmetCriteria(item).length > 0 && <div className="work-unmet">
-        <strong>If you accept now, you mark these criteria as met yourself:</strong>
-        <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
+      {!sharedDecision && item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
+      {!sharedDecision && rawDetail && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
       {pending?.kind === 'approval_pending' ? (item.approvalId
         ? <WorkApproval key={item.approvalId} id={item.approvalId}/>
         : <p role="status"><button onClick={() => navigate('#inbox')}>Open Inbox</button></p>) : pending?.kind === 'with_lead' ? <><p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p>
         <div className="form-actions">{reassignButtons}<button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop work item</button></div></> : <>
-        <DecisionFrame kind="item" id={id} roomId={item.roomId} decisionId={decisionId} busy={busy} step={pending ? PENDING[pending.kind]! : 'Awaiting acceptance'} evidence={<>
-          {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
-          {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput}/>}
-        </>}>
+        <DecisionFrame kind="item" id={id} roomId={item.roomId} decisionId={decisionId} busy={busy} step={pending ? PENDING[pending.kind]! : 'Awaiting acceptance'}
+          ownerOnly={item.signIn && !item.signIn.deferred ? <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/> : null}
+          evidence={ready && !extend ? null : evidence}>
         {proposal && selection && <>
           {canStart && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => chooseItems(checkAll(selected, selection))} unselectAll={() => chooseItems(uncheckAll(selected, selection))}/>}
-          <ol className="inbox-proposed">{selection.selectable.map(i => <li key={i.id} value={i.position}>
-            <label>{canStart && <input type="checkbox" checked={selected.has(i.id)} onChange={() => chooseItems(toggleChecked(selected, i.id))}/>}{i.spec.title}</label>
+          <ol className="inbox-proposed">{selection.selectable.map(i => <li key={i.id}>
+            <label>{canStart && <input type="checkbox" checked={selected.has(i.id)} onChange={() => chooseItems(toggleChecked(selected, i.id))}/>}<Code code={i.code}/>{i.spec.title}</label>
             <small>{dependencies(proposal, i)} {i.spec.brief}</small></li>)}</ol>
           {proposal.state === 'paused' && <small>Select work in the paused plan. It starts when you resume the plan.</small>}
         </>}
-        {pending?.kind === 'question' && pending.options?.length && !item.signIn ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
-          <small className="muted">Pick an answer, add to it if you like, then send it with Answer:</small>
-          {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
-        {item.signIn ? !item.signIn.deferred && <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
-        {pending?.kind === 'review_proposal' && !proposal ? <p role="status">Loading proposal…</p> : extend ? extendForm :
-          <DecisionCardView roomId={item.roomId} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={pending?.kind === 'question'} requireWaiver={waives('accept')} choose={action => {
+        {pending?.kind === 'review_proposal' && !proposal ? <p role="status">Loading proposal…</p> : extend ? <>{noteField}{extendForm}</> :
+          <DecisionCardView roomId={item.roomId} asked={!ready && Boolean(item.decision) && asksInstead(item.briefing)} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{canAccept && <BlockingChecks checks={blocking}/>}{!ready && unmet}{reasons}</>} input={noteField} answers={answers} details={ready && <AnswerDetails language={language}>{evidence}{unmet}</AnswerDetails>} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
           if (action === 'start_all' || action === 'start_selected') {
             if (!proposal || !selection) return;
             const itemIds = (action === 'start_all' ? selection.selectable : selection.checked).map(i => i.id);
-            void act(() => api(`/v1/plans/${proposal.id}/start`, 'POST', {decisionId, itemIds}));
+            void answerWait(() => api(`/v1/plans/${proposal.id}/start`, 'POST', {decisionId, itemIds}));
           } else if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
           else if (action === 'signed_in') void answerSignIn('completed');
           else if (action === 'decline_sign_in') void answerSignIn('declined');
           else if (action === 'renew_sign_in') renewSignIn();
-          else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop') void decide(action);
+          else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop' || action === 'ask_again' || action === 'refuse_step') void decide(action);
         }}/>}
+        {permission && !extend && rawDetail && <TechnicalDetail>{rawDetail}</TechnicalDetail>}
         </DecisionFrame></>}
     </div>;
+  const lastMissed = unanswered(lastTurn?.stepRequests).length;
   if (gateOnly) return <div className="inbox-gate">{error && <p className="error" role="alert">{error}</p>}{reassignForm || itemGate || <p className="muted">Done. The work continues.</p>}</div>;
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>{backLabel}</button>{openRoom && <button className="small-button" onClick={openRoom}>Open room</button>}</div>
     {item.planId && backLabel !== '← Plan' && <button onClick={() => navigate(`#room=${item.roomId}&plan=${item.planId}`)}>Open plan · {item.planTitle ?? plan?.title}</button>}
     {item.planId && backLabel === '← Plan' && item.planTitle && <div className="work-room">Plan · {item.planTitle}</div>}
-    <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · {item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</h2>
+    <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · <Code code={item.questionCode ?? item.code}/>{item.title}</h2>
+    {steps.filter(step => step.itemId === item.id).map(step => <StepApprovalCard key={step.id} item={step} done={reloadSteps}/>)}
     {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
-    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
-    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
-    {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls && <button onClick={() => navigate(`#room=${item.roomId}&turn=${item.turn!.runId}`)}>Open running turn</button>}</p>}
+    <p className="muted">{(!sharedDecision || item.outcome !== 'needs_you') && <OutcomeBadge outcome={item.outcome}/>} {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
+    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`}{plan && planEntry ? dependencies(plan, planEntry) : ''} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
+    {item.turn && <p className="muted">Turn {item.turn.pausedUntil && Date.parse(item.turn.pausedUntil) > Date.now() ? 'paused for approval' : 'running'} · {timeLeft(Date.parse(item.turn.deadlineAt) - Math.max(Date.now(), Date.parse(item.turn.pausedUntil ?? '') || 0))} (up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls && <button onClick={() => navigate(`#room=${item.roomId}&turn=${item.turn!.runId}`)}>Open running turn</button>}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {item.preparingSignIn && open && <p role="status">Waiting for the agent to start sign-in for {item.preparingSignIn}…</p>}
     {itemGate}
     {!itemGate && <Advisor kind="item" id={id} roomId={item.roomId} history/>}
-    {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
+    {!open && item.briefing && <div className="work-gate done">{lastMissed > 0 && item.briefing.source === 'agent' && <AgentAccount name={speaker} missed={lastMissed}/>}<BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
     {extend && !gate && extendForm}
     {reassignForm}
     {!sharedDecision && itemActions && <details open={!gate}><summary>More actions</summary>{itemActions}</details>}
@@ -1001,7 +926,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
       {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}
       {item.finishTarget && <p><strong>Finish target:</strong> <FinishTargetText target={item.finishTarget}/>{item.acceptedRevision ? <> · accepted commit <code>{item.acceptedRevision.slice(0, 12)}</code></> : null}</p>}</details>
-    {item.finishStatus && <FinishStatusPanel status={item.finishStatus}/>}
+    {item.finishStatus && <FinishStatusPanel status={item.finishStatus} missed={turns.filter(t => t.stage === 'finish').reduce((n, t) => n + unanswered(t.stepRequests).length, 0)}/>}
     {item.integration && <div className="work-section"><strong>Integrated</strong><IntegrationView integration={item.integration}/></div>}
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
     {open && item.playbook !== 'plan' && (item.externalChecks?.length ?? 0) > 0 && <details className="work-brief"><summary>Checks not required for this item{item.itemChecksNotRequired?.length ? ` (${item.itemChecksNotRequired.length})` : ''}</summary>
@@ -1017,11 +942,20 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {decisions.at(-1)?.type === 'delegated' && !decisions.at(-1)?.detail.readOnly && decisions.at(-1)?.detail.rule !== 'standingApproval' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
         <small>Returns the last automatic step and its related rules to your Inbox if work has not moved on. External changes cannot be undone here.</small></>}
     </div>}
+    {events.filter(e => e.type === 'checks_waived').map(e => <div className="work-notes" key={e.id}>
+      <strong>Checks waived</strong>
+      <ul>{(e.detail.checks as {name: string; status: string}[]).map((c, i) => <li key={i}>{c.name} · {c.status}</li>)}</ul>
+      <p className="pre">{String(e.detail.note)}{e.detail.explanation ? <><br/><small>{String(e.detail.explanation)}</small></> : null}</p>
+    </div>)}
+    <SettledChecks events={events}/>
     <AssistantEvents events={events} name={name}/>
-    {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}{n.actor && <> · <ActedBy actor={n.actor}/></>}</small></p>)}</div>}
+    {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{n.detail.sentBack === true && <strong>Sent back · </strong>}{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}{n.actor && <> · <ActedBy actor={n.actor}/></>}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>Turn · {turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
       {turn.failureReport && <p className="failure-report">{turn.failureReport.reason}</p>}
+      <RecordedSteps steps={turn.stepRequests ?? []}/>
+      {turn.holdResolution && <p className="pre"><strong>Execution hold released by {turn.holdResolution.actor}</strong> · {turn.holdResolution.reason}</p>}
+      {turn.result && (turn.stepRequests?.length ?? 0) > 0 && <AgentAccount name={name(turn.participantId) || 'The agent'} missed={unanswered(turn.stepRequests).length}/>}
       {turn.result && <ResultView result={turn.result} plan={plan} acceptance={item.acceptance}/>}
     </li>)}</ol>
   </div>;

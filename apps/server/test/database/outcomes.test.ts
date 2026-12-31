@@ -43,7 +43,7 @@ const outcomeOf = async (id: string) => (await store.work.get(id)).item;
 it('a non-software plan: criteria in the verdict, outcomes in the item, the plan and the Inbox, and completion only on the owner\'s acceptance', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Neighbourhood fair', goal: 'A fair in May.', items: [flyers(maker.id, reviewer.id), hall(maker.id, reviewer.id)]});
-  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id), undefined, true);
   let view = await store.work.plans.get(plan.id);
   const flyerId = view.items[0]!.workItemId!;
   // Before any verdict, the criteria are not checked; the item is working, so it has no outcome yet.
@@ -92,7 +92,7 @@ it('a non-software plan: criteria in the verdict, outcomes in the item, the plan
   expect((await store.work.list()).find(i => i.id === hallId)?.outcome).toBe('blocked');
   await store.work.decide(hallId, 'answer', 'Call the caretaker at the number on the notice board.');
   expect((await outcomeOf(hallId)).outcome).toBeNull();
-  await turn(await claim(a.executionTarget), ready([{kind: 'attachment', attachmentId: randomUUID()}]));
+  await turn(await claim(a.executionTarget), ready([{kind: 'file', path: 'booking.md'}]));
   // A criterion the reviewer could not check is allowed in an approval.
   await turn(await claim(b.executionTarget), verdict('approve', [{criterion: 1, status: 'not_checked', reason: 'The booking confirmation was not shared.'}]));
   expect(await outcomeOf(hallId)).toMatchObject({outcome: 'needs_you', criteria: [{status: 'not_checked', by: 'reviewer'}]});
@@ -138,7 +138,7 @@ it('ends unmet at a limit and when stopped, and a plan with unmet items cannot b
   // Every selected item has ended, not all completed: the plan ended unmet and cannot be accepted.
   view = await store.work.plans.get(plan.id);
   expect(view).toMatchObject({state: 'done', outcome: 'ended_unmet', waitingFor: null});
-  expect(view.briefing?.problems).toContain('Ended unmet: "Book the hall", "Print the flyers". The plan cannot complete with them.');
+  expect(view.briefing?.problems).toContain('Ended unmet: NF-1 "Book the hall", NF-2 "Print the flyers". The plan cannot complete with them.');
   await expect(store.work.plans.control(plan.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
 });
 
@@ -167,7 +167,7 @@ it('reopens a done or completed plan when an item is selected, and needs a fresh
     await turn(await claim(b.executionTarget), verdict('approve', title === 'hall' ? [{criterion: 1, status: 'met', reason: 'Booked.'}] : [{criterion: 1, status: 'met', reason: 'Yes.'}, {criterion: 2, status: 'met', reason: 'Yes.'}]));
   };
   // Only the hall is selected; it completes and the owner accepts the plan.
-  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await store.work.plans.start(plan.id, [plan.items[0]!.id], undefined, true);
   await done('hall');
   await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'accept', '');
   let view = await store.work.plans.control(plan.id, 'accept');
