@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {useEffect, useState} from 'react';
 import {ROOM_RULES_MAX_LENGTH, type Room} from '@synauta/contracts';
+import {AuthorizationField} from './authorization.js';
 import {api, errorText} from './api.js';
 import {templateError, type Catalog, type Template} from './templates.js';
 
@@ -8,7 +9,7 @@ type Preview = {
   latest: Template; fromVersion: number; rules: string;
   difference: {line: number; removed: string[]; added: string[]};
 };
-type Draft = {rules: string; base: Template | null};
+type Draft = {rules: string; base: Template | null; confirmed?: boolean};
 export function startRules(templates: Template[]): Draft {
   const base = templates.find(t => t.id === 'general') ?? null;
   return {rules:base?.rules ?? '',base};
@@ -18,6 +19,10 @@ export function chooseRules(current: Draft, base: Template | null, confirm: (mes
   if (current.rules !== rules && current.rules !== (current.base?.rules ?? '') &&
     !confirm('Replace the current rules? Your edits will be lost.')) return current;
   return {rules,base};
+}
+
+export function roomAuthorization(draft: Draft | undefined, manual: Room['authorization']) {
+  return draft?.confirmed && draft.base?.suggestedAuthorization || manual;
 }
 
 export function rulesPayload(draft: Draft, saved?: Pick<Room,'rules' | 'rulesTemplate'>) {
@@ -131,6 +136,13 @@ export function RoomRulesField({model,disabled}: {
     <label>Rules<textarea rows={10} value={rules} maxLength={ROOM_RULES_MAX_LENGTH} onChange={event => setDraft({...draft,rules:event.target.value})} placeholder="No rules. Agents follow the room conversation and work items."/></label>
     <p className="small-note">{rules.length} / {ROOM_RULES_MAX_LENGTH} characters</p>
     {saved && <button type="button" onClick={() => void model.saveTemplate()}>Save as template</button>}
+    {base?.suggestedAuthorization && <>
+      <AuthorizationField value={base.suggestedAuthorization}/>
+      <label className="pairing-confirm"><input type="checkbox" checked={!!draft.confirmed}
+        onChange={e => setDraft({...draft,confirmed:e.target.checked})}/>
+        Use this suggestion when I {saved ? 'save changes' : 'create the room'}.</label>
+      {!draft.confirmed && <small>Otherwise the settings below apply{!saved && ' (Balanced by default)'}.</small>}
+    </>}
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
   </fieldset>;

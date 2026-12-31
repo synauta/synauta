@@ -1,0 +1,1 @@
+ALTER TABLE "room_template_versions" ADD COLUMN "suggested_authorization" jsonb;
