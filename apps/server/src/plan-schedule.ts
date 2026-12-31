@@ -53,17 +53,22 @@ function graph(items: ScheduleItem[]) {
       // An item after a split waits for the whole split, not only its last part in the order.
       let wait = before?.id;
       while (wait && partOf.has(wait) && !expand(partOf.get(wait)!).includes(item.id)) wait = partOf.get(wait)!;
-      if (wait) ids.push(wait);
+      if (wait) ids.push(...expand(wait).filter(id => !byId.get(id)?.held));
     }
     return [...new Set(ids.flatMap(id => expand(id)))].filter(id => id !== item.id);
   };
   /** The prerequisites an item names itself, not the order. */
   const named = (item: ScheduleItem) => new Set(item.dependsOn.flatMap(id => expand(id)));
-  return {byId, prerequisites, named};
+  /** Whether an item that a split replaced still has a turn to end: its parts, at any depth, wait for that. */
+  const replacing = (id: string): boolean => {
+    const from = byId.get(partOf.get(id) ?? '');
+    return Boolean(from && ((from.started && !ENDED.includes(String(from.state))) || replacing(from.id)));
+  };
+  return {byId, prerequisites, named, replacing};
 }
 
 export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
-  const {byId, prerequisites, named} = graph(items);
+  const {byId, prerequisites, named, replacing} = graph(items);
   const met = (i: ScheduleItem) => !i.replacedBy?.length && (i.state === 'accepted' || i.waived);
   /** An item that waits for the owner while the plan keeps going (P10). */
   const asideForOwner = (i: ScheduleItem) => keepGoing && i.started && WAITING_FOR_OWNER.includes(String(i.state));
@@ -92,7 +97,7 @@ export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
   const startable: string[] = [];
   for (const item of items) {
     // An item split before it started runs only as its parts.
-    if (!item.selected || item.started || item.held || item.replacedBy?.length || blocker(item)) continue;
+    if (!item.selected || item.started || item.held || item.replacedBy?.length || replacing(item.id) || blocker(item)) continue;
     const own = named(item);
     if (!prerequisites(item).every(id => met(byId.get(id)!) || (!own.has(id) && asideForOwner(byId.get(id)!)))) continue;
     // One at a time: an item that is not independent waits while another such item is open,

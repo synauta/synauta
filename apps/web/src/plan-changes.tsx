@@ -16,7 +16,7 @@ export function PlanChanges({plan, name, openItem}: {plan: Pick<WorkPlan, 'chang
   return <details className="work-brief plan-changes" open={open > 0}><summary>Changes of the plan ({plan.changes.length}{open ? `, ${open} open` : ''})</summary>
     <ol>{plan.changes.map(c => <li key={c.id}>
       <p><strong>{STEP[c.step]}</strong>{c.summary ? `: ${c.summary}` : ''}{c.changesGoal && c.step !== 'refused' ? ' Your decision: it touches what you were promised, the goal or the budget.' : ''}</p>
-      <p className="pre">{c.requestedBy ? `${name(c.requestedBy)} asked` : c.actor ? 'Asked' : 'You asked'}{c.actor && <> <ActedBy actor={c.actor}/></>} {ago(c.createdAt)}: {c.reason}{c.evidence ? `\nNew evidence: ${c.evidence}` : ''}</p>
+      <p className="pre">{c.requestedBy ? `${name(c.requestedBy)} asked` : c.actor ? 'Asked' : 'You asked'}{c.actor && <> <ActedBy actor={c.actor}/></>} {ago(c.createdAt)}: {c.reason}{c.evidence ? `\nEvidence: ${c.evidence}` : ''}</p>
       {c.parts.length > 0 && <ul>{c.parts.map((p, i) => <li key={i}><strong>{PART[p.kind]}</strong>{p.item && ` · ${p.item}`}
         {p.before && <p className="pre"><span className="muted">Before:</span> {p.before}</p>}{p.after && <p className="pre"><span className="muted">{p.before ? 'After:' : ''}</span> {p.after}</p>}</li>)}</ul>}
       {c.refusals.map((r, i) => <p key={i} className="pre">Refused by {name(r.by)}: {r.reason}{`\nRecommendation: ${r.recommendation}`}</p>)}

@@ -35,7 +35,15 @@ const invalid = (problem: string) => new DomainError('change_invalid', 409, {pro
 const find = (rows: Row[], name: string) => rows.find(r => r.id === name || r.code === name) ?? rows.find(r => r.key === name);
 const parked = (r: Row) => r.item_state === 'queued' && Boolean(r.item_has_next);
 const notice = (parts: Part[]) => `The plan changed for this item. Its brief and criteria are up to date below; your earlier work is kept, so go on from it.\n\n${partsText(parts.filter(p => p.item))}`;
-const partsText = (parts: Part[]) => parts.map(p => `${p.item ? `${p.item}: ` : ''}${p.kind.replace('_', ' ')}${p.before ? `\nBefore: ${p.before}` : ''}${p.after ? `\n${p.before ? 'After: ' : ''}${p.after}` : ''}`).join('\n\n');
+/** The goal page's fields, named as on the page. */
+const PAGE: Record<keyof Page, string> = {outcomes: 'What you can use', excluded: 'Left out', decisions: 'Decisions for you', inputs: 'What to provide', signIns: 'Sign-ins', authorizations: 'Authorizations needed',
+  personalTests: 'Tests on your phone or account', commands: 'Expected commands', time: 'Expected time', cost: 'Expected cost'};
+const pageText = (page: Page, fields: (keyof Page)[]) => fields.map(f => {
+  const value = page[f];
+  return `${PAGE[f]}: ${typeof value === 'string' ? value : value.map(v => typeof v === 'string' ? v : `${v.use} (${v.deliveredBy.map(d => `${d.item}, criterion ${d.criterion}`).join('; ')})`).join('; ') || 'None'}`;
+}).join('\n');
+/** What only the owner decides comes first: the text can be cut. */
+const partsText = (parts: Part[]) => [...parts].sort((a, b) => Number(Boolean(a.item)) - Number(Boolean(b.item))).map(p => `${p.item ? `${p.item}: ` : ''}${p.kind.replace('_', ' ')}${p.before ? `\nBefore: ${p.before}` : ''}${p.after ? `\n${p.before ? 'After: ' : ''}${p.after}` : ''}`).join('\n\n');
 
 export class PlanChanges {
   constructor(readonly plans: WorkPlanStore) {}
@@ -117,6 +125,7 @@ export class PlanChanges {
     if (last && participantId && UNDECIDED.includes(String(last.state))) throw invalid('this change was already asked for and is not decided yet');
     const before = last?.request as Request | undefined;
     if (last?.state === 'refused' && (!request.evidence || [before?.reason, before?.evidence].includes(request.evidence))) throw invalid('this change was refused: ask once more only with "evidence" that is new');
+    if (last?.state === 'refused' && before?.affectsGoal) request.affectsGoal = true;
     return {items, repeats: last?.state === 'refused' ? String(last.id) : null};
   }
   /** The request that a turn's result brings: asked for beside it, a maker's split, or a lead's new items. */
@@ -155,7 +164,8 @@ export class PlanChanges {
   /** Records a request and starts it, or queues it behind the change that is open. Caller holds the room lock and the plan row. */
   async ask(c: PoolClient, room: Row, plan: Row, request: Request, from: {participantId: string | null; sourceItemId?: string}) {
     const {items, repeats} = await this.request(c, plan, request, from.participantId);
-    if (!repeats) delete request.evidence;
+    // A split or a lead's items have no evidence besides their reason.
+    if (!repeats && request.evidence === request.reason) delete request.evidence;
     await c.query('INSERT INTO work_plan_changes(plan_id,source_item_id,participant_id,assistant,request,items,repeats) VALUES ($1,$2,$3,$4,$5,$6,$7)',
       [plan.id, from.sourceItemId ?? null, from.participantId, from.participantId ? null : stamp(), JSON.stringify(request), JSON.stringify(items), repeats]);
     await this.plans.record(c, plan, 'change_asked', {reason: request.reason});
@@ -185,9 +195,9 @@ export class PlanChanges {
     const share = Math.floor(9000 / Math.max(1, about.length));
     const words = (text: string) => change.participant_id ? text : marked(actorOf(change).actor?.name, text);
     const brief = [`A change of the running plan, asked for by ${change.participant_id ? `@${await this.handle(c, change.participant_id)}` : actorOf(change).actor ? 'the assistant' : 'the owner'}:\n${words(request.reason)}`,
-      request.evidence ? `New evidence, after an earlier refusal:\n${words(request.evidence)}` : '',
+      request.evidence ? `${change.repeats ? 'New evidence, after an earlier refusal' : 'Evidence'}:\n${words(request.evidence)}` : '',
       ...earlier.map(r => `The earlier refusal:\n${r.reason}`),
-      request.affectsGoal ? 'The requester says that it changes the goal: the owner decides about it.' : '',
+      request.affectsGoal ? 'It was said to change the goal: the owner decides about it.' : '',
       request.split ? `The maker proposes these parts, as JSON:\n${JSON.stringify(request.split)}` : '', request.add ? `Proposed new items, as JSON:\n${JSON.stringify(request.add)}` : '',
       ...about.map(r => `${itemLabel(r)}${r.key ? ` (key ${r.key})` : ''} now:\n${itemText(r.spec as WorkItemInput)}`.slice(0, share)),
       'Change only what the request needs. Everything else in the plan stays as it is and goes on.', `Goal of the plan:\n${String(plan.goal)}`.slice(0, 3000), `Goal page:\n${JSON.stringify(plan.goal_page)}`.slice(0, 5000)].filter(Boolean).join('\n\n').slice(0, 20000);
@@ -200,7 +210,9 @@ export class PlanChanges {
     const names = ((plan.goal_page as Page | null)?.outcomes ?? []).flatMap(o => o.deliveredBy.map(d => d.item));
     const promised = rows.filter(r => names.includes(String(r.key))).map(r => String(r.id));
     for (const id of promised) promised.push(...(rows.find(r => r.id === id)?.replaced_by as string[] | null) ?? []);
-    return Boolean(change.goal || change.goalPage || change.limits || change.affectsGoal) || touched.some(t => t.what !== 'depends' && promised.includes(t.id));
+    return Boolean(change.goal || change.goalPage || change.limits) || touched.some(t => promised.includes(t.id))
+      // Removing what a promised item waits for changes that item's dependencies.
+      || rows.some(r => promised.includes(String(r.id)) && touched.some(t => t.what === 'removed' && (r.depends_on as string[]).includes(t.id)));
   }
   /** Writes a change into the plan. Throws `change_invalid` with the reason; the caller rolls back. */
   private async write(c: PoolClient, plan: Row, change: Change) {
@@ -251,6 +263,7 @@ export class PlanChanges {
     }
     for (const s of change.split) {
       const row = target(s.item);
+      if (s.into.some(i => i.key === row.key)) throw invalid(`"${row.key}" stays the key of the item that is split: give the part another key`);
       await plans.replace(c, plan, row, await fresh(s.into, left.filter(r => r !== row)));
       touch(row, 'split');
       parts.push({kind: 'split', item: itemLabel(row), before: '', after: s.into.map(i => `${i.title}\n${itemText(i as unknown as WorkItemInput)}`).join('\n\n')});
@@ -267,7 +280,9 @@ export class PlanChanges {
     const limits = change.limits && WorkPlanLimits.safeParse({...plan.limits as object, ...change.limits});
     if (limits && !limits.success) throw invalid(`limits: ${limits.error.issues[0]?.message}`);
     if (change.goal && change.goal !== plan.goal) parts.push({kind: 'goal', item: null, before: String(plan.goal), after: change.goal});
-    if (change.goalPage) parts.push({kind: 'goal_page', item: null, before: '', after: change.goalPage.outcomes.map(o => o.use).join('\n')});
+    const old = plan.goal_page as Page | null, next = change.goalPage;
+    const fields = next ? (Object.keys(PAGE) as (keyof Page)[]).filter(f => !old || pageText(old, [f]) !== pageText(next, [f])) : [];
+    if (fields.length) parts.push({kind: 'goal_page', item: null, before: old ? pageText(old, fields) : '', after: pageText(next!, fields)});
     if (limits?.success) { const budget = (l: z.infer<typeof WorkPlanLimits>) => `${Math.round(l.seconds / 360) / 10} h${l.costUsd == null ? '' : `, $${l.costUsd}`}`; parts.push({kind: 'budget', item: null, before: budget(WorkPlanLimits.parse(plan.limits)), after: budget(limits.data)}); }
     if (!parts.length) throw invalid('the change changes nothing');
     await this.order(c, after);
@@ -312,10 +327,14 @@ export class PlanChanges {
     if (!row) return null;
     const plan = await this.plans.plan(c, String(row.plan_id));
     if (result.type === 'change_refused') return this.refuse(c, room, plan, row, {by: String(turn.participant_id), reason: result.reason, recommendation: result.recommendation});
+    // Once anybody said that it changes the goal, it stays so through corrections and newer versions.
+    if ((result.type === 'change' || result.type === 'verdict') && result.affectsGoal) {
+      row.request = {...row.request as Request, affectsGoal: true};
+      await c.query('UPDATE work_plan_changes SET request=$2 WHERE id=$1', [row.id, JSON.stringify(row.request)]);
+    }
     if (result.type === 'verdict' && result.verdict !== 'approve') return null;
     if (result.type !== 'change' && result.type !== 'verdict') return null;
     const change = PlanChange.strip().parse(result.type === 'change' ? result : row.change);
-    if (result.type === 'verdict' && result.affectsGoal) change.affectsGoal = true;
     const checked = await this.current(c, plan, row, change);
     if ('step' in checked) return checked;
     const {parts, touched} = checked, changesGoal = checked.changesGoal || Boolean((row.request as Request).affectsGoal);
