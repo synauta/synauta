@@ -197,7 +197,7 @@ function planExtension(plan: WorkPlan) {
   return {hours: Math.min(336, Math.max(plan.limits.seconds, plan.totals.seconds) / 3600 + 1), cost: plan.limits.costUsd == null ? '' : String(plan.limits.costUsd)};
 }
 /** The plan's lead (C5): an agent woken only when rules do not settle a stop. It never makes or reviews the plan's work. */
-function LeadField({plan, participants, busy, save}: {plan: WorkPlan; participants: RoomParticipant[]; busy: boolean; save: (lead: string | null) => Promise<void>}) {
+function LeadPicker({plan, participants, busy, save}: {plan: WorkPlan; participants: RoomParticipant[]; busy: boolean; save: (lead: string | null) => Promise<void>}) {
   return <label className="plan-lead">Lead: woken only when rules do not settle a stop; it never makes or reviews this plan's work
     <select value={plan.leadId ?? ''} disabled={busy} onChange={e => void save(e.target.value || null)}>
       <option value="">No lead</option>{participants.filter(p => p.enabled).map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>;
@@ -354,7 +354,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
       onChange={e => { const finalApproval = e.target.checked; void act(() => api(`/v1/plans/${id}`, 'PATCH', {finalApproval})); }}/> Ask me for final approval after every selected item is completed</label>}
     {Boolean(plan.roomChecksNotRequired?.length) && <p className="muted">Room checks not required: {plan.roomChecksNotRequired?.join(', ')}.</p>}
     {editable && <NotRequiredField key={plan.checksNotRequired.join('\n')} names={plan.checksNotRequired} busy={busy} scope="this plan's items" save={checksNotRequired => act(() => api(`/v1/plans/${id}`, 'PATCH', {checksNotRequired}))}/>}
-    {editable && <LeadField plan={plan} participants={participants} busy={busy} save={lead => act(() => api(`/v1/plans/${id}`, 'PATCH', {lead}))}/>}
+    {editable && <LeadPicker plan={plan} participants={participants} busy={busy} save={lead => act(() => api(`/v1/plans/${id}`, 'PATCH', {lead}))}/>}
     {plan.leadItems.length > 0 && <p className="muted plan-lead-turns">Lead turns: {plan.leadItems.slice(0, 3).map((l, n) => <span key={l.id}>{n ? ', ' : ''}<button type="button" className="small-button" onClick={() => openItem(l.id)}>{ITEM_STATUS(l.state)}</button></span>)}</p>}
     {plan.actor && <p className="small-note"><ActedBy lead="Written or changed by" actor={plan.actor}/>.</p>}
     {plan.goal && !plan.goalPage && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
