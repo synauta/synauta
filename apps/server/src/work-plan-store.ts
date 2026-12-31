@@ -81,7 +81,7 @@ export class WorkPlanStore {
   }
   private async itemCode(c: PoolClient, plan: Row, item: Row) { return `${(await this.code(c, plan)).split('-')[0]}-${item.ref}`; }
   async items(c: PoolClient | null, planId: unknown) {
-    const rows = (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,work_code(p.room_id,pi.ref) AS code,w.state AS item_state,w.stage AS item_stage,work_code(p.room_id,pi.ref)||' '||w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome,w.paused AS item_paused,w.next_turn IS NOT NULL AS item_has_next FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id LEFT JOIN work_items w ON w.id=pi.work_item_id
+    const rows = (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,work_code(p.room_id,pi.ref) AS code,w.pending->>'kind' AS item_pending,w.state AS item_state,w.stage AS item_stage,work_code(p.room_id,pi.ref)||' '||w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome,w.paused AS item_paused,w.next_turn IS NOT NULL AS item_has_next FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id LEFT JOIN work_items w ON w.id=pi.work_item_id
       WHERE pi.plan_id=$1 ORDER BY pi.position,pi.created_at`, [planId])).rows;
     return this.changes.mark(c ?? this.store.pool, planId, rows);
   }
@@ -104,7 +104,7 @@ export class WorkPlanStore {
    * An item queued with a saved next turn is held (or paused) and does not take it.
    */
   private occupying(items: Row[], except?: unknown) {
-    return items.filter(i => i.work_item_id && String(i.work_item_id) !== String(except ?? '') && !i.independent
+    return items.filter(i => i.work_item_id && String(i.work_item_id) !== String(except ?? '') && !i.independent && !(i.item_state === 'waiting_for_agent' && i.item_pending === 'checks_blocking')
       && (['working', 'waiting_for_agent', 'finishing'].includes(String(i.item_state)) || (i.item_state === 'queued' && !i.item_has_next)));
   }
   /**

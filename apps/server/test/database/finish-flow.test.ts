@@ -252,9 +252,9 @@ it('requires every required check on an integrated commit with a new tree', asyn
   await expect(submit(finish, merged())).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('missing: "CI / lint"')}});
   await expect(submit(finish, merged({}, [check('CI / test', 'passing', 10, C), check('smoke', 'passing', 10, C)]))).rejects.toMatchObject({code: 'finish_result_invalid'});
   expect((await item(created.id)).state).not.toBe('accepted');
-  // The same tree keeps the reviewed checks.
+  // A claim alone cannot carry checks over in a room that asks.
   await turn(finish, merged({sameTreeAsSource: true}, []));
-  expect(await item(created.id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+  expect(await item(created.id)).toMatchObject({state: 'waiting_for_you', pending: {kind:'blocked'}});
 });
 
 it('does not require a check the owner no longer requires', async () => {

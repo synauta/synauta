@@ -3,7 +3,7 @@
 import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import {StepApprovals} from '../../src/step-approvals.js';
 import { type StepFacts, CompletePost, EventPost, FinishTarget, WorkItemCreate, type Feature, type RemoteWork, type RoomAuthorization, type TurnResultInput } from '@synauta/contracts';
@@ -447,4 +447,198 @@ it('checks a changed row at consumption and refuses a step after its item goes o
   await pool.query("UPDATE work_turns SET state='done' WHERE work_item_id=$1",[s.id]);
   expect(await post(other,second.recheck)).toMatchObject({status:'cancelled',optionId:null});
   expect((await store.work.get(s.id)).events.some(e=>e.detail.what==='step')).toBe(false);
+});
+
+// C4: exercise the scheduler and the same result, admission and authorization paths as a connector.
+const githubPR = {kind:'pull_request', url:'https://github.com/example/fair/pull/7'};
+const githubOutputs = [githubPR, ...outputs.slice(1)];
+const pending = {...check('build','pending',5), system:'GitHub Actions', url:'https://github.com/example/fair/actions/runs/12/job/34'};
+const job = {html_url:pending.url, name:pending.name, head_sha:A, app:{slug:'github-actions'},status:'completed',conclusion:'success'};
+async function poll(body: object | ((url:string) => object)) {
+  const fetcher = vi.spyOn(globalThis,'fetch').mockImplementation(async url => Response.json(typeof body === 'function' ? body(String(url)) : body));
+  try { await store.tasks.tick(); return fetcher.mock.calls.map(([url]) => String(url)); }
+  finally { fetcher.mockRestore(); }
+}
+async function finish(authorization = BALANCED) {
+  const s = await start(authorization, MERGE, {features:[...CURRENT,'finish-recovery']});
+  await turn(await s.make(),{...ready,outputs:githubOutputs});
+  await turn(await s.review(),{...approve,outputs:githubOutputs});
+  if ((await s.item()).state === 'ready_for_you') await store.work.decide(s.id,'accept','');
+  return s;
+}
+
+it.each(['same','different','missing','ask'] as const)('checks the two commit trees before carrying passes: %s',async mode => {
+  const s = await finish(mode === 'ask' ? {level:'balanced',rows:{run:'ask'}} : BALANCED);
+  await turn(await s.make(),{...merged,integration:{...merged.integration,pullRequest:githubPR.url,sameTreeAsSource:true},externalChecks:[]});
+  expect((await s.item()).state).not.toBe('accepted');
+  const read = await poll((url:string) => ({sha:url.split('/').at(-1),tree:{sha:mode === 'missing' ? null : mode === 'different' && url.endsWith(A) ? A : B}}));
+  expect(read).toHaveLength(mode === 'ask' ? 0 : 2);
+  expect((await s.item()).state).toBe(mode === 'same' ? 'accepted' : 'waiting_for_you');
+  expect((await s.did()).includes('checks_carried')).toBe(mode === 'same');
+});
+
+it.each(['merged','direct','open','unknown','ask'] as const)('checks what a failed finish did before a retry: %s',async mode => {
+  const s = await finish(mode === 'ask' ? {level:'balanced',rows:{run:'ask'}} : BALANCED);
+  await fail(await s.make());
+  const read = await poll({head:{sha:mode === 'unknown' ? B : A,ref:'work/fair'},base:{ref:'next'},merged:mode === 'merged',merge_commit_sha:B,state:'open',merge_base_commit:{sha:mode === 'direct' ? A : B}});
+  expect(read).toEqual(mode === 'ask' ? [] : ['https://api.github.com/repos/example/fair/pulls/7',
+    ...mode === 'open' || mode === 'direct' ? ['https://api.github.com/repos/example/fair/compare/'+A+'...next?per_page=1'] : []]);
+  if (mode === 'direct') {
+    expect((await s.make()).task?.work?.finish?.integrated?.[0]?.integratedRevision).toBe(A);
+    return;
+  }
+  if (mode === 'merged' || mode === 'open') {
+    const retry = await s.make();
+    expect(retry.task?.work?.finish?.integrated).toEqual(mode === 'merged' ? [{sourceBranch:'work/fair',sourceRevision:A,integratedRevision:B}] : []);
+    if (mode === 'merged') {
+      expect(retry.task?.work?.carry).toContain('Do not merge again');
+      await expect(submit(retry,{...merged,integration:{...merged.integration,integratedRevision:'c'.repeat(40)}})).rejects.toMatchObject({code:'finish_result_invalid'});
+      await turn(retry,{...merged,integration:{...merged.integration,reconciled:true}});
+      expect((await s.item()).state).toBe('accepted');
+    } else {
+      await fail(retry);
+      expect((await s.item()).pending?.kind).toBe('turn_failed');
+      expect((await s.did()).filter(x => x === 'retried')).toHaveLength(1);
+    }
+  } else expect((await s.item()).pending?.kind).toBe('turn_failed');
+});
+
+it.each(['passing','failing','timeout','ask'] as const)('waits outside execution for the matching GitHub job: %s',async mode => {
+  const s = await start(mode === 'ask' ? ASKS : BALANCED);
+  await turn(await s.make(), {...ready,outputs:githubOutputs,externalChecks:[{...pending,status:'passing',observedAt:check('build','passing',1).observedAt}]});
+  await turn(await s.review(),{...approve,outputs:githubOutputs,externalChecks:[pending]});
+  const before = await s.item();
+  if (mode === 'ask') {
+    expect(before.state).toBe('ready_for_you');
+    expect(await poll({check_runs:[job]})).toEqual([]);
+    return;
+  }
+  expect(before).toMatchObject({state:'waiting_for_agent',currentParticipantId:null,pending:{kind:'checks_blocking'}});
+  expect((await pool.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[s.room.id])).rowCount).toBe(0);
+  expect(await poll({check_runs:[{...job,head_sha:B},{...job,name:'different'},{...job,html_url:pending.url+'1'}]}))
+    .toEqual(['https://api.github.com/repos/example/fair/commits/'+A+'/check-runs?per_page=100']);
+  expect((await s.item()).used).toEqual(before.used);
+  await pool.query("UPDATE work_items SET next_turn=next_turn-'pollAt' WHERE id=$1",[s.id]);
+  if (mode === 'timeout') await pool.query("UPDATE work_turns SET finished_at=now()-interval '31 minutes' WHERE work_item_id=$1 AND stage='review'",[s.id]);
+  await poll({check_runs:[{...job,conclusion:mode === 'failing' ? 'failure':'success'}]});
+  const after = await s.item();
+  expect(after.state).toBe(mode === 'passing' ? 'accepted':'ready_for_you');
+  expect(after.used).toEqual(before.used);
+  expect(after.externalChecks[0]?.status).toBe(mode === 'timeout'?'unavailable':mode);
+  expect(await s.did()).toContain('checks_read');
+});
+
+it('releases the maker, then starts one review when a pending check passes',async () => {
+  const s = await start(BALANCED);
+  await turn(await s.make(),{...ready,outputs:githubOutputs,externalChecks:[pending]});
+  expect(await s.review()).toBeNull();
+  await poll({check_runs:[job]});
+  expect((await s.review()).task?.work?.stage).toBe('review');
+});
+
+it('does not retry a failed turn after a refused step', async () => {
+  const {w, a, ask, post, s, change} = await steps();
+  await change({own_work:'ask'});
+  const request = await post(ask());
+  await a.decide(request.id,'deny');
+  await fail(w);
+  expect((await s.item()).pending?.kind).toBe('turn_failed');
+  expect(await s.did()).not.toContain('retried');
+});
+
+it('does not retry a cancelled task',async () => {
+  const s = await start(BALANCED);
+  const task = (await store.work.get(s.id)).turns[0]!.taskId;
+  await store.transaction(async c => {
+    const room = await store.room(c,s.room.id,true);
+    await store.tasks.cancelTree(c,room,task);
+    await store.tasks.reconcile(c,s.room.id);
+  });
+  expect((await s.item()).pending?.kind).toBe('turn_failed');
+  expect(await s.did()).toEqual([]);
+});
+
+it.each([90,60])('extends time only up to the plan total of %i seconds',async seconds => {
+  const s = await start(BALANCED,{limits:{seconds:60}}, {limits:{seconds}});
+  const w = await s.make();
+  await submit(w,ready);
+  await pool.query("UPDATE runs SET started_at=now()-interval '60 seconds',deadline_at=now()+interval '1 minute' WHERE id=$1",[w.lease.runId]);
+  await end(w);
+  const item = await s.item();
+  expect(item.limits.seconds).toBeLessThanOrEqual(seconds);
+  expect(await s.did()).toEqual(seconds > 60 ? ['extended'] : []);
+  if (seconds > 60) expect(item.limits.seconds).toBeGreaterThan(60);
+});
+
+it.each(['free','none','started','ask'] as const)('replaces only an unstarted review after two minutes: %s', async mode => {
+  const s = await start(mode === 'ask' ? ASKS : BALANCED);
+  const other = await store.createRoom({title:'Other work',mode:'collaborative',limits:{}});
+  const checker = s.models[1]!;
+  const busy = await store.addParticipant(other.id,{agentId:checker.id});
+  const seat = async (handle:string,model:string) => {
+    const m = await store.createModel({name:handle,providerRef:'mock',model});
+    await runners.register(m.executionTarget.slice(7),{protocol:'v1',software:testSoftware,features:CURRENT,instances:[{id:m.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+    return store.addParticipant(s.room.id,{agentId:m.id});
+  };
+  if (mode !== 'none') await seat('similar','0');
+  const different = mode === 'none' ? null : await seat('different','2');
+  if (mode !== 'started') {
+    await store.work.create(other.id,WorkItemCreate.parse({title:'Other',brief:'Read it',acceptance:['Read'],playbook:'review',reviewerIds:[busy.id]}));
+    expect((await s.review()).task?.work?.stage).toBe('review');
+  }
+  await turn(await s.make(),ready);
+  if (mode === 'started') expect((await s.review()).task?.work?.stage).toBe('review');
+  const original = (await s.item()).reviewerIds;
+  await pool.query("UPDATE work_turns SET created_at=now()-interval '3 minutes' WHERE work_item_id=$1 AND stage='review'",[s.id]);
+  await store.tasks.tick();
+  expect((await s.item()).reviewerIds).toEqual(original);
+  await pool.query("UPDATE execution_allocations SET created_at=now()-interval '3 minutes' WHERE instance_id=$1",[checker.id]);
+  await store.tasks.tick();
+  const view = await s.item();
+  expect(view.reviewerIds).toEqual(mode === 'free' ? [different!.id] : original);
+  if (mode === 'free') {
+    expect(await s.did()).toEqual(['reviewer_replaced']);
+    expect(view.currentParticipantId).toBe(different!.id);
+  }
+  if (mode === 'ask') expect(view.state).toBe('waiting_for_you');
+  if (mode === 'started') expect(view.state).toBe('working');
+  if (mode === 'none' || mode === 'free') {
+    await store.tasks.tick();
+    const notices = await pool.query("SELECT body FROM messages WHERE room_id=$1 AND body LIKE '%has been busy for two minutes%'",[s.room.id]);
+    expect(notices.rows).toHaveLength(1);
+    expect(notices.rows[0].body).toContain(mode === 'none' ? 'no suitable reviewer' : '@different');
+  }
+});
+
+it('settles pending checks on a recorded merge without scheduling another finish', async () => {
+  const s = await finish();
+  const finishJob = {...pending,name:'CI / test',revision:B};
+  await turn(await s.make(),{...merged,externalChecks:[finishJob]});
+  expect(await s.item()).toMatchObject({state:'waiting_for_agent', currentParticipantId:null,finishStatus:{state:'queued'}});
+  await poll({check_runs:[{...job,name:finishJob.name,head_sha:B}]});
+  expect(await s.item()).toMatchObject({state:'accepted',integration:{integratedRevision:B}});
+  expect((await store.work.get(s.id)).turns.filter(t => t.stage === 'finish')).toHaveLength(1);
+});
+
+it('honours a change to Ask me while the check is pending', async () => {
+  const s = await start(BALANCED);
+  await turn(await s.make(),{...ready,outputs:githubOutputs,externalChecks:[pending]});
+  await store.updateRoom(s.room.id,{authorization:ASKS});
+  await poll({check_runs:[job]});
+  expect(await s.item()).toMatchObject({state:'waiting_for_you',pending:{kind:'blocked'}});
+  expect(await s.review()).toBeNull();
+});
+
+it('reconciles a merge even when the item ran out of time during the finish', async () => {
+  const s = await start(BALANCED,{...MERGE,limits:{seconds:60}},{limits:{seconds:120},features:[...CURRENT,'finish-recovery']});
+  await turn(await s.make(),{...ready,outputs:githubOutputs});
+  await turn(await s.review(),{...approve,outputs:githubOutputs});
+  const w = await s.make(), runner = w.instance.executionTarget.slice(7);
+  await pool.query("UPDATE runs SET started_at=now()-interval '60 seconds',deadline_at=now()-interval '1 millisecond' WHERE id=$1",[w.lease.runId]);
+  await runners.control(runner,{runnerId:runner,leases:[{runId:w.lease.runId,fencingToken:w.lease.fencingToken}]});
+  await end(w,{status:'cancelled',errorCode:'server_cancelled',text:''});
+  expect(await s.did()).toContain('extended');
+  expect(await s.make()).toBeNull();
+  await poll({head:{sha:A,ref:'work/fair'},base:{ref:'next'},merged:true,merge_commit_sha:B});
+  expect((await s.make()).task?.work?.finish?.integrated?.[0]?.integratedRevision).toBe(B);
 });
