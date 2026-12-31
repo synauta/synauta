@@ -9,6 +9,7 @@ it('preserves only a short-lived internal approval view across sign-in and consu
   rememberApprovalReturn(storage,hash,1000);expect(takeApprovalReturn(storage,901001)).toBeNull();
   const room=hash.replace('#approval=','#room=');rememberApprovalReturn(storage,room,1000);expect(takeApprovalReturn(storage,1001)).toBe(room);
   rememberApprovalReturn(storage,room+'&action=approve',1000);expect(takeApprovalReturn(storage,1001)).toBeNull();
+  for(const kind of ['item','plan']){const card=`${room}&${kind}=22222222-2222-4222-8222-222222222222`;rememberApprovalReturn(storage,card,1000);expect(takeApprovalReturn(storage,1001)).toBe(card);}
   const digest=hash.replace('#approval=','#digest=');rememberApprovalReturn(storage,digest,1000);expect(takeApprovalReturn(storage,1001)).toBe(digest);
 });
 

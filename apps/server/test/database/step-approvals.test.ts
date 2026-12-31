@@ -191,7 +191,7 @@ it('stops accounting at cancellation without restoring an answer or extending th
   expect(after.paused).toBe(false);
 });
 
-it('delivers just the agent and room once per enabled approval channel, with stable retry identity', async () => {
+it('delivers just the agent, room and item once per enabled channel, with stable retry identity', async () => {
   const sent = new Map<string,NotificationPayload>(), attempts: string[] = [];
   const notices = new NotificationStore(store, () => (['email','webhook'] as const).map(channel => ({
     channel, targetKey:channel, label:channel, async send(id,payload) {
@@ -205,26 +205,29 @@ it('delivers just the agent and room once per enabled approval channel, with sta
     ...ask(fence,'submit_turn_result ABCD-7890'),
     detail:JSON.stringify({result:{type:'sign_in',signIn:{tool:'Example',code:'ABCD-7890'}}}),
   });
-  await request(); await notices.approvals();
+  const later = () => new Date(Date.now()+31000);
+  await request(); await notices.decisions(later());
   expect((await notices.list()).items).toHaveLength(0);
   await notices.configure({email:true,webhook:true},targets);
-  await notices.approvals();
+  await notices.decisions(later());
   expect((await notices.list()).items).toHaveLength(0);
   await request();
-  await Promise.all([notices.approvals(),notices.approvals()]);
+  await Promise.all([notices.decisions(later()),notices.decisions(later())]);
   await notices.deliverOne(); await notices.deliverOne();
   await pool.query("UPDATE notification_deliveries SET next_attempt_at=now() WHERE owner_id=$1 AND status='pending'",[store.ownerId]);
-  await notices.deliverOne(); await notices.approvals(); await notices.deliverOne();
+  await notices.deliverOne(); await notices.decisions(later()); await notices.deliverOne();
   expect(attempts).toHaveLength(3);
   expect(attempts[2]).toBe(attempts[0]);
   expect(sent.size).toBe(2);
   const open = (await approvals.pending(room.id))[0]!;
   for (const payload of sent.values()) {
-    expect(payload).toEqual({subject:'Synauta: approval request',summary:'Remote needs your approval in Approval room.',path:'#step='+open.id});
+    expect(payload).toMatchObject({subject:'Synauta: decide · Remote in Approval room',path:'#step='+open.id,keys:['step_requested:'+open.id]});
+    expect(payload.decisions![0]!.summary).toContain('Decide: Remote asks to allow a step.');
+    expect(JSON.stringify(payload)).not.toMatch(/ABCD-7890|submit_turn_result|sign_in/);
     expect(notificationLink('https://example.com',payload)).toBe('https://example.com/#step='+open.id);
   }
   await notices.configure({email:false,webhook:true},targets);
-  await request(); await notices.approvals();
+  await request(); await notices.decisions(later());
   expect((await notices.list()).items.map(i=>i.channel).sort()).toEqual(['email','webhook','webhook']);
   await notices.configure({email:false,webhook:false},targets);
   await notices.deliverOne();

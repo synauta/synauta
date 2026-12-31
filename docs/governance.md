@@ -178,10 +178,18 @@ After downtime, one catch-up digest covers changes since the prior cutoff rather
 than sending every missed day's email. Frozen historical reports are not rewritten.
 
 In-app digests need no outbound provider. Optional email and signed Webhook
-notifications cover digests, action-approval requests and outcomes, and open
-agent step requests. A step generates one request per enabled channel with
-the agent name, room name and a link to the room. It omits the operation,
-arguments, options and item title. There is no step outcome notification.
+notifications cover digests and every decision that waits for the owner: work
+items and plans of every kind (questions, sign-ins, blocked and ready work,
+plan approvals, paused plans), action approvals and agent steps. Each decision
+is sent once, by its decision identity, when it has waited 30 seconds; the
+decisions that wait within those 30 seconds come in one message. For each
+decision the message says what to decide, what is recommended, what happens
+without an answer and by when (a default that can be undone gives its time; a
+decision that cannot be undone waits), and which work goes on, with a link to
+its card. A step names only the agent, room and item, never the command.
+Sentences with a link, local path, credential, code or command are left out.
+Nothing is sent for a decision that was answered or withdrawn before it went
+out, and there are no outcome notifications.
 These channels do not yet
 notify platform trial-access approvals. Destinations are configured privately by
 the operator; the workspace owner must then enable each channel. The UI displays

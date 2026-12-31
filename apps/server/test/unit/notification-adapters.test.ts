@@ -29,3 +29,12 @@ it('loads only private operator configuration and rejects unsafe files and unsup
   data.workspaces[0]!.webhook.url='http://receiver.invalid/events';writeFileSync(config,JSON.stringify(data));expect(()=>loadNotificationFactory(config,origin)).toThrow('notification_configuration_invalid');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+it('links each decision to its own card, also for items and plans, and refuses any other link',async()=>{
+ const room='22222222-2222-4222-8222-222222222222',item=`#room=${room}&item=11111111-1111-4111-8111-111111111111`,plan=`#room=${room}&plan=11111111-1111-4111-8111-111111111111`;
+ const both={subject:'Synauta: 2 decisions wait for you',summary:'2 decisions wait for you.',path:item,decisions:[{summary:'First',path:item},{summary:'Second',path:plan}],keys:['decision:a','decision:b']};
+ let email='',hook='';await resendAdapter({from:'notifications@example.invalid',to:'owner@example.invalid',apiKey:'k'.repeat(32)},origin,async(_u,o)=>{email=String(o?.body);return new Response('{}');}).send('id',both,AbortSignal.timeout(1000));
+ expect(JSON.parse(email).text).toContain(`First\nOpen: ${origin}/${item}\n\nSecond\nOpen: ${origin}/${plan}`);
+ await webhookAdapter({url:'https://receiver.invalid/events',secret:'s'.repeat(32)},origin,async(_u,o)=>{hook=String(o?.body);return new Response(null,{status:204});}).send('id',both,AbortSignal.timeout(1000));
+ expect(JSON.parse(hook).decisions).toEqual([{summary:'First',url:`${origin}/${item}`},{summary:'Second',url:`${origin}/${plan}`}]);expect(hook).not.toContain('decision:a');
+ for(const path of [`#item=${room}`,`${item}&action=accept`,`#room=${room}&task=${room}`])expect(()=>notificationLink(origin,{path})).toThrow('invalid_notification_link');
+});

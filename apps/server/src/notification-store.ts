@@ -1,12 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { DeliveryPage, NotificationSettings, type NotificationPrefs } from '@synauta/contracts';
+import { DeliveryPage, NotificationSettings, publicText, type DecisionCard, type NotificationPrefs } from '@synauta/contracts';
+import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
 import { NotificationError, type NotificationFactory, type NotificationPayload } from './notification-adapters.js';
 type Row=Record<string,unknown>;
 const iso=(v:unknown)=>v instanceof Date?v.toISOString():String(v);
+const time=(v:unknown)=>new Date(iso(v));
+const when=(v:unknown)=>iso(time(v)).slice(0,16).replace('T',' ')+' UTC';
+/** How long Synauta waits after a decision so that decisions arriving together make one message. */
+export const NOTICE_WAIT_SECONDS=30;
+type Card=Pick<z.infer<typeof DecisionCard>,'question'|'recommendation'|'byDefault'|'answers'>;
+type Notice={title:string;path:string;card:Card;roomId?:string;next?:string|undefined;without?:string;goesOn?:string};
+type Wait={key:string;at:Date;read:()=>Promise<Notice|null|undefined|false>};
+// A notice leaves Synauta: a sentence with a link, a local path, a credential, a code or a command is left out, not shortened.
+const UNSAFE=[/[a-z][\w+.-]*:\/\/|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}\//i,/[`$]|^\s*[>#]|\b(?:sudo|curl|wget|rm|git|npm|pnpm|npx|yarn|pip|brew|docker|kubectl|ssh|bash|sh|chmod|cd)\s+[-\w./~]/m,
+ /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b|\b\d{6,8}\b|\b(?:code|otp|pin)\s*[:：]|验证码|代码[:：]/i,/[A-Za-z0-9+/_=-]{32,}|~\/|\.\.?\/[\w.-]/];
+export function clean(text:string|null|undefined,max=400){
+ const kept=(text??'').split(/(?<=[.!?])\s+|(?<=[。！？])|\n+/).map(s=>s.trim()).filter(s=>s&&publicText(s,s.length+1)===s&&!UNSAFE.some(p=>p.test(s)));
+ const out=Array.from(kept.join(' '));return out.length>max?out.slice(0,max-1).join('')+'…':out.join('');
+}
+const or=(text:string,fallback:string)=>text||fallback;
+/** What to decide, what is recommended, what happens without an answer and by when, and which work goes on. */
+function noticeText(n:Notice,room?:string){
+ const {card}=n,recommended=card.answers?.find(a=>a.recommended)?.text;
+ return [`${clean(n.title,160)}${room?` · ${clean(room,120)}`:''}`,
+  `Decide: ${or(clean(card.question),'Open the card to read the question.')}`,
+  `Recommended: ${or(clean(card.recommendation??recommended),'No recommendation: read the card before you answer.')}`,
+  `Without an answer: ${n.without??(card.byDefault?`Synauta takes the default "${or(clean(card.byDefault.label,120),'default')}" at ${when(card.byDefault.at)}. It can be undone.`:'It waits for your answer. Nothing is decided without you.')}`,
+  `Goes on: ${n.goesOn??'Other work goes on while this waits.'}${n.next&&clean(n.next)?` After your answer: ${clean(n.next)}`:''}`].join('\n');
+}
 export class NotificationStore {
  constructor(readonly store:RoomStore,readonly factory:NotificationFactory=()=>[]){}
  async settings(){
@@ -24,38 +49,51 @@ export class NotificationStore {
    await c.query("UPDATE notification_deliveries SET status='cancelled',last_error='channel_disabled' WHERE owner_id=$1 AND status IN ('pending','sending') AND ((channel='email' AND NOT $2) OR (channel='webhook' AND NOT $3))",[this.store.ownerId,input.email,input.webhook]);
   });return this.settings();
  }
- async enqueue(c:PoolClient,key:string,kind:'digest'|'approval_requested'|'approval_decided',createdAt:Date,payload:NotificationPayload){
+ async enqueue(c:PoolClient,key:string,kind:'digest'|'decision_waiting',createdAt:Date,payload:NotificationPayload){
   const prefs=(await c.query<Row>('SELECT * FROM notification_preferences WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];
   for(const adapter of this.factory(this.store.ownerId)){
    const since=prefs?.[`${adapter.channel}_since`];if(prefs?.[`${adapter.channel}_target`]!==adapter.targetKey||!since||+new Date(iso(since))>+createdAt)continue;
    await c.query('INSERT INTO notification_deliveries(owner_id,event_key,kind,channel,target_key,payload) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,event_key,channel) DO NOTHING',[this.store.ownerId,key,kind,adapter.channel,adapter.targetKey,JSON.stringify(payload)]);
   }
  }
- async approvals(){
+ /**
+  * Every decision that waits for the owner, by its decision identity: a work item's or plan's decision id (so any
+  * kind of card is covered), an agent's step and an action approval. Decisions that wait within NOTICE_WAIT_SECONDS
+  * of the oldest unsent one go out as one message; one already in a delivery, answered or withdrawn is never sent.
+  */
+ async decisions(at=new Date()){
   await this.store.transaction(async c=>{
-   const prefs=(await c.query<Row>('SELECT * FROM notification_preferences WHERE owner_id=$1',[this.store.ownerId])).rows[0];if(!prefs?.email_since&&!prefs?.webhook_since)return;
-   const channels=this.factory(this.store.ownerId).filter(a=>prefs[`${a.channel}_target`]===a.targetKey).map(a=>a.channel);if(!channels.length)return;
-   const earliest=new Date(Math.min(...[prefs.email_since,prefs.webhook_since].filter(Boolean).map(v=>+new Date(iso(v)))));
-   // Project only public names and the request as destination. Each step shares the
-   // approval channel preferences, retry policy and unique delivery key.
-   const steps=(await c.query<Row>(`SELECT s.id,s.created_at,s.room_id,r.title AS room,p.display_name AS agent,
+   const owner=this.store.ownerId;await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`notify:${owner}`]);
+   const prefs=(await c.query<Row>('SELECT * FROM notification_preferences WHERE owner_id=$1',[owner])).rows[0];
+   const since=this.factory(owner).filter(a=>prefs?.[`${a.channel}_since`]&&prefs[`${a.channel}_target`]===a.targetKey).map(a=>+new Date(iso(prefs![`${a.channel}_since`])));if(!since.length)return;
+   const earliest=new Date(Math.min(...since)),args=[owner,earliest];
+   const items=(await c.query<Row>("SELECT * FROM work_items WHERE owner_id=$1 AND state IN ('waiting_for_you','ready_for_you') AND coalesce(waiting_since,updated_at)>=$2",args)).rows;
+   const plans=(await c.query<Row>("SELECT * FROM work_plans WHERE owner_id=$1 AND state IN ('paused','done') AND coalesce(waiting_since,paused_at,updated_at)>=$2",args)).rows;
+   const steps=(await c.query<Row>(`SELECT s.id,s.created_at,s.expires_at,r.title AS room,p.display_name AS agent,
      (SELECT work_code(i.room_id,i.ref) FROM task_attempts a JOIN work_turns w ON w.task_id=a.task_id JOIN work_items i ON i.id=w.work_item_id WHERE a.chain_id=q.chain_id LIMIT 1) AS code
-     FROM step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id
-     JOIN runs q ON q.id=s.run_id WHERE s.owner_id=$1 AND s.status='pending' AND s.expires_at>clock_timestamp()
-       AND q.status='running' AND NOT q.cancel_requested AND q.lease_expires_at>clock_timestamp() AND s.created_at>=$2
-       AND EXISTS(SELECT 1 FROM notification_preferences pref CROSS JOIN LATERAL (VALUES ('email',pref.email_since),('webhook',pref.webhook_since)) ch(name,since)
-         WHERE pref.owner_id=s.owner_id AND ch.name=ANY($3::text[]) AND s.created_at>=ch.since
-         AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.owner_id=s.owner_id AND d.channel=ch.name AND d.event_key='step_requested:'||s.id::text))
-     ORDER BY s.created_at,s.id LIMIT 100`,[this.store.ownerId,earliest,channels])).rows;
-   for(const step of steps)await this.enqueue(c,`step_requested:${step.id}`,'approval_requested',new Date(iso(step.created_at)),{
-     subject:'Synauta: approval request',summary:`${step.agent} needs your approval in ${step.room}${step.code ? ` for ${step.code}` : ''}.`,path:`#step=${step.id}`,
-   });
-   const rows=(await c.query<Row>(`SELECT a.* FROM approval_requests a WHERE owner_id=$1 AND ((status='pending' AND expires_at>clock_timestamp() AND created_at>=$2) OR (status<>'pending' AND decided_at>=$2))
-     AND EXISTS(SELECT 1 FROM notification_preferences p CROSS JOIN LATERAL (VALUES ('email',p.email_since),('webhook',p.webhook_since)) channels(name,since)
-       WHERE p.owner_id=a.owner_id AND channels.name=ANY($3::text[]) AND channels.since IS NOT NULL AND coalesce(a.decided_at,a.created_at)>=channels.since
-       AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.owner_id=a.owner_id AND d.channel=channels.name AND d.event_key=CASE WHEN a.status='pending' THEN 'approval_requested:' ELSE 'approval_decided:' END||a.id::text))
-     ORDER BY coalesce(decided_at,created_at),id LIMIT 100`,[this.store.ownerId,earliest,channels])).rows;
-   for(const row of rows){const kind=row.status==='pending'?'approval_requested':'approval_decided';await this.enqueue(c,`${kind}:${row.id}`,kind,new Date(iso(row.decided_at??row.created_at)),{subject:row.status==='pending'?(row.urgency==='urgent'?'Synauta: urgent approval request':'Synauta: approval request'):'Synauta: approval outcome',summary:row.status==='pending'?'An agent requested your review. Open Synauta to see the exact action and current status.':`The approval request is ${row.status}. Open Synauta to review its audit and continuation.`,path:`#approval=${row.id}`});}
+     FROM step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id JOIN runs q ON q.id=s.run_id
+     WHERE s.owner_id=$1 AND s.status='pending' AND s.expires_at>clock_timestamp() AND q.status='running' AND NOT q.cancel_requested AND q.lease_expires_at>clock_timestamp() AND s.created_at>=$2`,args)).rows;
+   const actions=(await c.query<Row>("SELECT id,created_at,expires_at FROM approval_requests WHERE owner_id=$1 AND status='pending' AND expires_at>clock_timestamp() AND created_at>=$2",args)).rows;
+   const waits:Wait[]=[
+    ...items.map(r=>({key:`decision:${r.decision_id}`,at:time(r.waiting_since??r.updated_at),read:async()=>{const v=await this.store.work.view(c,r);return v.decision&&{title:[v.code,v.title].filter(Boolean).join(' '),roomId:v.roomId,path:`#room=${v.roomId}&item=${v.id}`,card:v.decision,next:v.briefing?.next};}})),
+    ...plans.map(r=>({key:`decision:${r.decision_id}`,at:time(r.waiting_since??r.paused_at??r.updated_at),read:async()=>{const v=await this.store.work.plans.view(c,r);return v.decision&&{title:[v.code,v.title].filter(Boolean).join(' '),roomId:v.roomId,path:`#room=${v.roomId}&plan=${v.id}`,card:v.decision,next:v.briefing?.next};}})),
+    // An agent's step names the agent, room and item only: never its title, command or options.
+    ...steps.map(r=>({key:`step_requested:${r.id}`,at:time(r.created_at),read:async()=>({title:`${r.agent} in ${r.room}${r.code?` for ${r.code}`:''}`,path:`#step=${r.id}`,card:{question:`${r.agent} asks to allow a step.`,recommendation:'Read what the step does on its card before you allow it.',byDefault:null},without:`It waits for your answer until ${when(r.expires_at)}; without one the step is not done.`,goesOn:"The agent's turn waits for this step; other work goes on."})})),
+    ...actions.map(r=>({key:`approval_requested:${r.id}`,at:time(r.created_at),read:async()=>({title:'Action approval',path:`#approval=${r.id}`,card:{question:'An agent asks for your approval before an action.',recommendation:'Read the exact action on its card, then approve or reject it.',byDefault:null},without:`It waits for your answer until ${when(r.expires_at)}; without one the action is not done.`,goesOn:'Other work goes on.'})})),
+   ];
+   const keys=waits.map(w=>w.key);
+   const sent=new Set((await c.query<{k:string}>(`SELECT DISTINCT k FROM notification_deliveries d CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.payload->'keys','[]'::jsonb)||to_jsonb(d.event_key)) k
+     WHERE d.owner_id=$1 AND (d.event_key=ANY($2) OR d.payload->'keys' ?| $2) AND k=ANY($2)`,[owner,keys])).rows.map(r=>r.k));
+   // At most 20 in one message, oldest first: the rest follow in the next run.
+   const fresh=waits.filter((w,i)=>!sent.has(w.key)&&keys.indexOf(w.key)===i).sort((a,b)=>+a.at-+b.at).slice(0,20);
+   if(!fresh.length||+at-+fresh[0]!.at<NOTICE_WAIT_SECONDS*1000)return;
+   const ready=(await Promise.all(fresh.map(async w=>{const r=await w.read();return r&&{...w,...r};}))).filter(w=>w!==null&&w!==undefined&&w!==false);
+   if(!ready.length)return;
+   const rooms=new Map((await c.query<Row>('SELECT id,title FROM rooms WHERE owner_id=$1 AND id=ANY($2::uuid[])',[owner,ready.flatMap(w=>'roomId' in w&&w.roomId?[w.roomId]:[])])).rows.map(r=>[String(r.id),String(r.title)]));
+   const decisions=ready.map(w=>({path:w.path,summary:noticeText(w,'roomId' in w&&w.roomId?rooms.get(w.roomId):undefined)}));
+   const subject=ready.length===1?`Synauta: decide · ${clean(ready[0]!.title,120)}`:`Synauta: ${ready.length} decisions wait for you`;
+   await this.enqueue(c,`decisions:${createHash('sha256').update(ready.map(w=>w.key).join(',')).digest('hex')}`,'decision_waiting',ready[0]!.at,{subject,path:ready[0]!.path,keys:ready.map(w=>w.key),decisions,
+    summary:ready.length===1?'A decision waits for you.':`${ready.length} decisions wait for you. Decisions that wait within ${NOTICE_WAIT_SECONDS} seconds of each other come in one message.`});
   });
  }
  async deliverOne(){
