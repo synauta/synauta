@@ -200,7 +200,7 @@ In a Balanced room, between milestones:
   total.
 
 An item's plan, when the item plans first, and a split wait for you in every
-room, also after the room's time, because nobody reviews them yet.
+room, because nobody reviews them yet.
 
 An approval accepts an item only when every criterion is met and no required
 external check blocks; otherwise you decide. The plan's **External checks not
@@ -235,10 +235,10 @@ room always waits, in a room that accepts reviewed work:
 - **A decision that can be undone takes its default** once the room's time
   passes without an answer: a failed plan, make or review turn runs again (once
   per item; a second failure waits for you; a finish or lead turn, or one you
-  cancelled, always waits), and the plan continues after a milestone. The card
-  says when and what; the room says when it happens. An item's plan, accepting
-  work, extending limits, answering questions, a split, the planner's proposal
-  and approvals of actions always wait for you.
+  cancelled, always waits), a maker's plan is approved, and the plan continues
+  after a milestone. The card says when and what; the room says when it
+  happens. Accepting work, extending limits, answering questions, a split, the
+  planner's proposal and approvals of actions always wait for you.
 
 In a room that asks before it accepts work, a plan does not go on while an item
 waits for you. The defaults still apply; choose **always wait** to keep every
