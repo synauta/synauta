@@ -135,7 +135,7 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
     <label>Reviewer{pick(reviewer, setReviewer, [maker, second].filter(Boolean))}</label>
     {playbook === 'review' && <label>Second reviewer <small>(optional)</small>{pick(second, setSecond, [reviewer], true)}</label>}
     {playbook === 'make_and_review' && <>
-      <label className="check"><input type="checkbox" checked={planFirst} onChange={e => setPlanFirst(e.target.checked)}/> Ask the maker for a plan first, and wait for my approval</label>
+      <label className="check"><input type="checkbox" checked={planFirst} onChange={e => setPlanFirst(e.target.checked)}/> Ask the maker for a plan first. It waits for my approval if the room asks about work in one’s own branch or copy</label>
       <label>Finish instruction <small>(optional, carried out by the maker after you accept)</small><input value={finish} onChange={e => setFinish(e.target.value)} maxLength={2000} placeholder="For example: open a pull request"/></label>
       <label>Finish target repository <small>(optional; the maker integrates the accepted branch into {FINISH_BRANCHES[0]}, never into main)</small><input value={repository} onChange={e => setRepository(e.target.value)} maxLength={300} disabled={!finish.trim()} placeholder="For example: example/app"/></label>
     </>}

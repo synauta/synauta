@@ -75,10 +75,7 @@ it('accepts reviewed work and starts its finish in Balanced, and waits for the o
   await turn(finish, merged);
   expect((await balanced.item()).state).toBe('accepted');
 
-  const careful = await start({level: 'careful', rows: {}}, {...MERGE, planFirst: true});
-  await turn(await careful.make(), {type: 'plan', plan: 'Build the page.'});
-  expect((await careful.item()).pending?.kind).toBe('approve_plan');
-  await store.work.decide(careful.id, 'accept', '');
+  const careful = await start({level: 'careful', rows: {}}, MERGE);
   await turn(await careful.make(), ready);
   await turn(await careful.review(), approve);
   expect((await careful.item()).state).toBe('ready_for_you');
@@ -152,15 +149,33 @@ it.each<[string, RoomAuthorization, number, string[]]>([['extends', BALANCED, 2,
   expect((await store.work.plans.get(s.plan.id)).limits.costUsd).toBe(costUsd);
 });
 
-it('leaves an item’s plan and a split to the owner at any level, because nobody reviews them', async () => {
-  const planned = await start({level: 'hands_off', rows: {}}, {planFirst: true});
-  await turn(await planned.make(), {type: 'plan', plan: 'Build the page.'});
-  expect(await planned.item()).toMatchObject({pending: {kind: 'approve_plan'}});
+it.each(['careful', 'balanced', 'hands_off'] as const)('starts on a maker’s plan without the owner at the level %s, after the owner answered its question, and gives it to the reviewer', async level => {
+  const s = await start({level, rows: {}}, {planFirst: true}), first = await s.make();
+  expect(first.task!.work!.carry).toContain('end with "question" and ask for that choice first');
+  await turn(first, {type: 'question', question: 'May I add a map service?', options: []});
+  expect(await s.item()).toMatchObject({state: 'waiting_for_you', pending: {kind: 'question'}});
+  await store.work.decide(s.id, 'answer', 'No, use an image.');
+  await turn(await s.make(), {type: 'plan', plan: 'Build the page with an image.'});
+  expect(await s.did()).toEqual(['plan_approved']);
+  const make = await s.make();
+  expect(make.task!.work).toMatchObject({stage: 'make', carry: expect.stringContaining('The owner did not review it:\nBuild the page with an image.')});
+  await turn(make, ready);
+  expect((await s.review()).task!.work).toMatchObject({carry: expect.stringContaining('a plan that the owner did not review'), previous: expect.arrayContaining([expect.objectContaining({result: {type: 'plan', plan: 'Build the page with an image.'}})])});
+});
+
+it('leaves a maker’s plan to the owner where work in one’s own copy asks', async () => {
+  const s = await start({level: 'balanced', rows: {own_work: 'ask'}}, {planFirst: true});
+  await turn(await s.make(), {type: 'plan', plan: 'Build the page.'});
+  expect(await s.item()).toMatchObject({pending: {kind: 'approve_plan'}});
+  expect(await s.did()).toEqual([]);
+});
+
+it('leaves a split to the owner at any level, because nobody reviews it', async () => {
   const s = await start({level: 'hands_off', rows: {}}, {acceptance: ['Build', 'Test']});
   await turn(await s.make(), {type: 'split', reason: 'Separate criteria.', briefing: {done: 'Proposed parts.', problems: 'None.', decision: 'Approve?', next: 'Start parts.'},
     items: ['Build', 'Test'].map(title => ({title, key: title, maker: 'builder', reviewers: ['checker'], brief: 'A page for the fair.', acceptance: [title]}))});
   expect(await s.item()).toMatchObject({pending: {kind: 'approve_split'}});
-  expect([...await planned.did(), ...await s.did()]).toEqual([]);
+  expect(await s.did()).toEqual([]);
 });
 
 it.each([{type: 'sign_in', signIn: {tool: 'example-cli', flow: 'command', command: 'example-cli login'}}, {type: 'question', question: 'Which design?', options: []}, {type: 'blocked', reason: 'Production change', needed: 'Owner permission'}])('leaves $type to the owner at any level', async result => {
@@ -210,7 +225,6 @@ it('tells an agent only what it can use in its turn', async () => {
   const plan = await s.make();
   expect(plan.task!.work!.carry).not.toMatch(/Automatic|Authorized now:/);
   await turn(plan, {type: 'plan', plan: 'Build the page.'});
-  await store.work.decide(s.id, 'accept', '');
   const make = await s.make(), said = make.task!.work!.carry;
   const automatic = said.slice(said.indexOf('Automatic, inside'), said.indexOf('Not yours to start'));
   expect(automatic).toContain('Architecture and important data structures (after review: keep it in your own copy until the reviewer approves, and tell the owner about it in your result)');

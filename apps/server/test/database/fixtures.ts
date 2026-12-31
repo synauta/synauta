@@ -9,7 +9,7 @@ import { RunnerStore } from '../../src/runner-store.js';
 import { RunStreams } from '../../src/live.js';
 export const chatCapabilities = {imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:true,readOnlyEnforced:false};
 /** Every row that Synauta carries out asks, so that a test sees each decision. */
-export const ASKS: RoomAuthorization = {level: 'careful', rows: {run: 'ask'}};
+export const ASKS: RoomAuthorization = {level: 'careful', rows: {own_work: 'ask', run: 'ask'}};
 /** Reviewed work and item plans go on without the owner; failures, limits and repeated findings ask. */
 export const ON_REVIEW: RoomAuthorization = {level: 'balanced', rows: {run: 'ask'}};
 // Synthetic protocol fixtures only: no SDK, model client, repository or credentials.

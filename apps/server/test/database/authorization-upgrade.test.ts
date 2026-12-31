@@ -41,11 +41,11 @@ const CASES: Record<string, Case> = {
   'one grant': {delegation: on(), grants: ['pushBranch'], rows: ['run', 'accept', 'share'], named: git('pushBranch')},
   'some grants': {delegation: on(), grants: ['createBranch', 'integrate'], rows: ['run', 'accept', 'share'], named: git('createBranch')},
   'all grants': {delegation: on('integrate'), grants: ['createBranch', 'pushBranch', 'openReview', 'integrate'], rows: ['run', 'accept'], named: git('createBranch', 'openReview', 'pushBranch')},
-  'a plan at milestones': {plans: ['milestones'], named: ['accept plan', 'share plan'], timer: true},
+  'a plan at milestones': {plans: ['milestones'], named: ['accept plan', 'own_work approach', 'share plan'], timer: true},
   'a plan at every step': {plans: ['every_step']},
   'mixed plans': {plans: ['milestones', 'every_step']},
   'only ended plans': {plans: ['milestones', 'every_step'], planState: 'completed', timer: true},
-  'every decision waits': {plans: ['milestones'], minutes: null, named: ['accept plan', 'share plan']},
+  'every decision waits': {plans: ['milestones'], minutes: null, named: ['accept plan', 'own_work approach', 'share plan']},
   'a plan with a lead': {delegation: on(), plans: ['milestones'], lead: true, rows: ['accept', 'share']},
   'archived': {delegation: on(), status: 'archived', rows: ['run', 'accept', 'share']},
 };
@@ -89,7 +89,7 @@ it.each(Object.entries(CASES))('allows nothing new in a room with %s', async (ti
   const {id, plans} = rooms[title]!, room = await store.getRoom(id);
   expect(AuthorizationRow.options.filter(r => authorizationValue(room.authorization, r) === 'automatic').sort()).toEqual([...c.rows ?? []].sort());
   const named = (await pool.query<{row: string; target: string}>('SELECT "row",target FROM authorization_exceptions WHERE room_id=$1', [id])).rows;
-  expect(named.map(e => `${e.row} ${e.target === `plan:${plans[0]}` ? 'plan' : e.target}`).sort()).toEqual(c.named ?? []);
+  expect(named.map(e => `${e.row} ${e.target.replace(`:${plans[0]}`, '')}`).sort()).toEqual(c.named ?? []);
   expect(room.decideAfterMinutes).toBe(c.timer ? 60 : null);
 });
 
@@ -115,22 +115,26 @@ async function reviewed(roomId: string, planId?: string, repository = REPO) {
     return w.task!.work!.carry;
   };
   const planned = await turn(0, {type: 'plan', plan: 'Build the page.'});
-  // Both delegation and the upgrade leave the maker's plan with the owner.
-  expect((await store.work.get(id)).item.pending?.kind).toBe('approve_plan');
-  await store.work.decide(id, 'accept', '');
+  const waited = (await store.work.get(id)).item.pending?.kind === 'approve_plan';
+  if (waited) await store.work.decide(id, 'accept', '');
   const made = await turn(0, {type: 'ready_for_review', summary: 'Built.', checks: '', outputs});
   await turn(1, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs, criteria: [{criterion: 1, status: 'met', reason: 'Built.'}]});
   const {state} = (await store.work.get(id)).item;
   await store.work.decide(id, 'stop', '');
-  return {state, id, planned, made};
+  return {state, waited, id, planned, made};
 }
-it('accepts the reviewed work of the upgraded plan only, not of a new item or a new plan in its room', async () => {
+it('starts on the maker’s plan and accepts the reviewed work of the upgraded plan only, not of a new item or a new plan in its room', async () => {
   const {id, plans} = rooms['a plan at milestones']!;
-  expect((await reviewed(id)).state).toBe('ready_for_you');
-  expect((await reviewed(id, (await store.work.plans.create(id, {title: 'New', items: []})).id)).state).toBe('ready_for_you');
-  expect((await reviewed(id, plans[0])).state).toBe('finishing');
-  expect((await reviewed(rooms['delegation on']!.id)).state).toBe('finishing');
-  expect((await reviewed(rooms['a plan at every step']!.id, rooms['a plan at every step']!.plans[0])).state).toBe('ready_for_you');
+  expect(await reviewed(id)).toMatchObject({waited: true, state: 'ready_for_you'});
+  expect(await reviewed(id, (await store.work.plans.create(id, {title: 'New', items: []})).id)).toMatchObject({waited: true, state: 'ready_for_you'});
+  const running = await reviewed(id, plans[0]);
+  expect(running).toMatchObject({waited: false, state: 'finishing'});
+  // Only the start on the plan is automatic: the maker's own steps still ask.
+  expect(running.made).toContain('Automatic, inside this item’s scope: nothing.');
+  expect(running.made).not.toMatch(/Authorized now: |exact targets only/);
+  expect((await store.getRoom(id)).exceptions.map(e => e.target)).toContainEqual(expect.stringMatching(/^Start on the maker’s plan for an item of .*Plan 1$/));
+  expect(await reviewed(rooms['delegation on']!.id)).toMatchObject({waited: true, state: 'finishing'});
+  expect(await reviewed(rooms['a plan at every step']!.id, rooms['a plan at every step']!.plans[0])).toMatchObject({waited: true, state: 'ready_for_you'});
 });
 
 it('offers an upgraded standing approval only to a maker at work, for its own branch and target', async () => {
