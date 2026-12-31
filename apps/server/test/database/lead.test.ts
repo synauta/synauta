@@ -43,11 +43,11 @@ const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 
 const blocked: TurnResultInput = {type: 'blocked', reason: 'The park office is closed.', needed: 'Another way to book.', ask: 'How should we book the park?', answers: [{label: 'Phone', text: 'Book it by phone.', recommended: true}, {label: 'Wait', text: 'Wait until the office opens.'}], briefing} as never;
 const leadTurns = async (planId: string) => (await store.work.plans.get(planId)).leadItems;
 
-async function running(lead = 2) {
+async function running(lead = 2, independent = true) {
   const s = await setup();
   const [organiser, checker] = s.seats as [typeof s.seats[0], typeof s.seats[0]];
   const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', items: [spec(organiser.id, checker.id, 'Book the park'), spec(s.seats[3]!.id, organiser.id, 'Print posters')], lead: s.seats[lead]!.id});
-  await pool.query('UPDATE work_plan_items SET independent=true WHERE plan_id=$1 AND position=2', [plan.id]);
+  await pool.query('UPDATE work_plan_items SET independent=$2 WHERE plan_id=$1 AND position=2', [plan.id, independent]);
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   return {...s, plan: await store.work.plans.get(plan.id)};
 }
@@ -184,4 +184,13 @@ it('replaces a lead whose agent is no longer connected by rule, and the new one 
   await turn(posters, blocked);
   expect((await store.work.plans.get(plan.id)).leadId).toBe(seats[4]!.id);
   expect((await claim(models[4]!.executionTarget))!.task?.work?.lead).toMatchObject({reason: 'stopped', items: [{title: 'NEI-1 Book the park'}]});
+});
+
+it('takes its turn beside an ordinary item that starts after the stop', async () => {
+  const {models, plan} = await running(2, false);
+  await turn((await claim(models[0]!.executionTarget))!, blocked);
+  expect((await store.work.plans.get(plan.id)).items.map(i => i.status)).toEqual(['waiting_for_you', 'queued']);
+  const lead = (await claim(models[2]!.executionTarget))!;
+  expect(lead.task?.work?.stage).toBe('lead');
+  expect((await claim(models[3]!.executionTarget))!.task?.work?.title).toContain('Print posters');
 });
