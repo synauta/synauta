@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import {STEP_SUPPORT} from './own-tools.js';
 import { describeBrowser, detectBrowser, type FoundBrowser } from './browser.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -379,6 +380,7 @@ export async function checkSetup(file: string) {
   try {
     const waits = await terminalWaits(config);
     await executor.start(true, waits);
+    for (const info of executor.reports()) console.info(info.stepPermissions);
     console.info('Checking each agent with one work reply and, where capacity allows, one read-only advice reply. Both can use your allowance.');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
     const failed = await checkReplies(config, executor, cancelled.signal, {report: reportReplies(config)});
@@ -516,6 +518,7 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
       agents.forEach(describeAgent);
       console.info('Agents using the same program on this computer share its account and usage limits. Synauta stores only its own connection credential. Rename agents later in Synauta.');
       const approvals = options.approvals ?? prior?.approvals ?? 'synauta';
+      if (approvals === 'synauta') for (const message of Object.values(STEP_SUPPORT)) console.info(message);
       console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
       directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,prior && existing?.agent ? {agent:existing.agent,directory:dirname(existing.file)} : null);
     }
