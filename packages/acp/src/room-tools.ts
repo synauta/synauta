@@ -8,7 +8,7 @@ import { containsPrivate, redactPrivate } from './environment.js';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { goalProblem, planReviewProblem, READY_ANSWERS_MAX, readyAnswersProblem, withoutAnswers, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { goalProblem, planReviewProblem, READY_ANSWERS_MAX, readyAnswersProblem, withoutAnswers, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutPlanChange, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 export const COUNCIL_ONLY = 'Only for Council tasks. Do the step; your program asks the owner.';
 
@@ -168,7 +168,9 @@ export class RoomTools {
           // An integration reaches only a server that negotiated it (Q2).
           const integrated=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
           // A finish problem and a reconciled integration reach only a server that negotiated them (finish-recovery).
-          const result=active.work.features?.includes('finish-recovery')?integrated:withoutFinishRecovery(integrated);
+          const recovered=active.work.features?.includes('finish-recovery')?integrated:withoutFinishRecovery(integrated);
+          // A request for a plan change reaches only a server that negotiated it.
+          const result=active.work.features?.includes('plan-changes')?recovered:withoutPlanChange(recovered);
           // A finish with a target reports what it integrated where; the server checks again (Q2).
           const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish,result)
             // A stop that names a pushed commit is bound to the reviewed work (finish-recovery).
@@ -178,7 +180,7 @@ export class RoomTools {
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
           const reviewed = turn.playbook === 'plan' && turn.acceptance.length > 0;
           const goal = reviewed && result.type === 'proposal' ? goalProblem(result)
-            : reviewed && result.type === 'verdict' ? planReviewProblem(result) : null;
+            : reviewed && result.type === 'verdict' ? planReviewProblem(result, turn.acceptance.length) : null;
           const proposal=(result.type==='proposal'||result.type==='split'||result.type==='lead')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;

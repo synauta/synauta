@@ -19,7 +19,9 @@
 import { dependencyCycle } from '@synauta/contracts';
 import { quoted } from './briefing.js';
 
-export type ScheduleItem = {id: string; title: string; selected: boolean; started: boolean; state: string | null; dependsOn: string[]; independent: boolean; waived: boolean; replacedBy?: string[]};
+export type ScheduleItem = {id: string; title: string; selected: boolean; started: boolean; state: string | null; dependsOn: string[]; independent: boolean; waived: boolean; replacedBy?: string[];
+  /** It waits for a change of the plan to be decided: it does not start, and the order goes on without it. */
+  held?: boolean};
 export type Schedule = {startable: string[]; blocked: Map<string, string>};
 
 const ENDED = ['accepted', 'stopped', 'failed'];
@@ -47,7 +49,7 @@ function graph(items: ScheduleItem[]) {
     const ids = [...item.dependsOn];
     if (!item.independent && (item.selected || item.started)) {
       // The previous item in the order that is not independent; a split item's parts skip the item they replace.
-      const before = ordered.slice(0, Math.max(0, ordered.indexOf(item))).filter(i => !i.independent).reverse().find(i => !expand(i.id).includes(item.id));
+      const before = ordered.slice(0, Math.max(0, ordered.indexOf(item))).filter(i => !i.independent && !i.held).reverse().find(i => !expand(i.id).includes(item.id));
       // An item after a split waits for the whole split, not only its last part in the order.
       let wait = before?.id;
       while (wait && partOf.has(wait) && !expand(partOf.get(wait)!).includes(item.id)) wait = partOf.get(wait)!;
@@ -86,10 +88,11 @@ export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
   };
   const open = items.filter(i => i.started && !ENDED.includes(String(i.state)));
   // Only open items that do not wait for the owner take the one-at-a-time place.
-  const occupying = open.filter(i => !asideForOwner(i));
+  const occupying = open.filter(i => !asideForOwner(i) && !i.held);
   const startable: string[] = [];
   for (const item of items) {
-    if (!item.selected || item.started || blocker(item)) continue;
+    // An item split before it started runs only as its parts.
+    if (!item.selected || item.started || item.held || item.replacedBy?.length || blocker(item)) continue;
     const own = named(item);
     if (!prerequisites(item).every(id => met(byId.get(id)!) || (!own.has(id) && asideForOwner(byId.get(id)!)))) continue;
     // One at a time: an item that is not independent waits while another such item is open,
@@ -98,7 +101,7 @@ export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
     startable.push(item.id);
   }
   // Nothing runs and nothing can start: what is left waits in a circle.
-  if (!startable.length && !open.length) for (const item of items) if (item.selected && !item.started && !blocked.has(item.id)) blocked.set(item.id, CIRCLE);
+  if (!startable.length && !open.length && !items.some(i => i.held)) for (const item of items) if (item.selected && !item.started && !item.replacedBy?.length && !blocked.has(item.id)) blocked.set(item.id, CIRCLE);
   return {startable, blocked};
 }
 
@@ -106,7 +109,9 @@ export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
  * A circle among items that have not started, counting dependencies, the one-at-a-time order of
  * selected items and split replacements, as the ids along it; null when there is none.
  */
-export function scheduleCycle(items: ScheduleItem[]): string[] | null {
+export function scheduleCycle(all: ScheduleItem[]): string[] | null {
+  // A held item takes its place in the order again.
+  const items = all.map(i => ({...i, held: false}));
   const {byId, prerequisites} = graph(items);
   const waiting = items.filter(i => !i.started);
   return dependencyCycle(waiting.map(i => ({id: i.id, dependsOn: prerequisites(i).filter(id => !byId.get(id)?.started)})));

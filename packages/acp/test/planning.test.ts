@@ -2,7 +2,7 @@
 // P1: a planner's proposal and a maker's split, checked by the connector within the turn.
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { PLAN_QUESTIONS, RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { CHANGE_QUESTIONS, PLAN_QUESTIONS, RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
 import { RoomTools } from '../src/room-tools.js';
 import { workTurnPrompt } from '../src/work-prompt.js';
 
@@ -68,5 +68,28 @@ it('tells the planner within its turn what is wrong with a proposal', async () =
     expect(await error({type: 'proposal', briefing, goalPage, items: [item('a')]})).toContain('Missing criterion 1');
     expect((await send({type: 'proposal', briefing, goalPage, items: [item('a', {acceptance: ['No litter'], dependsOn: ['kept-1']}), item('b', {maker: null, reviewers: ['@checker', 'organiser']})]})).status).toBe(200);
     expect(submitted[0]).toMatchObject({type: 'proposal', items: [{key: 'a', dependsOn: ['kept-1']}, {key: 'b', maker: null, reviewers: ['checker', 'organiser']}]});
+  } finally { await tools.close(); }
+});
+
+it('tells an agent how to ask for, write and review a change of a running plan, and checks the review', async () => {
+  const asking = workTurnPrompt({...context('make', ['ready_for_review', 'blocked', 'split']), planChange: {use: 'ask', version: 3}});
+  expect(asking).toContain('add "planChange" to your result');
+  expect(asking).toContain('The split is written and reviewed as a change of the plan');
+  const writing = workTurnPrompt({...context('planning', ['change', 'change_refused']), planChange: {use: 'write', version: 3}});
+  expect(writing).toContain('at version 3: give it as "baseVersion"');
+  expect(writing).toContain('- kept-1: Book the park');
+  expect(writing).not.toContain('Submit "proposal"');
+  const turn: WorkTurnContextInput = {...context('planning', ['verdict', 'change_refused']), stage: 'review', role: 'reviewer', acceptance: CHANGE_QUESTIONS, planChange: {use: 'review', version: 3}};
+  expect(workTurnPrompt(turn, ['criteria-status'])).toContain('Review only the change below');
+  const tools = new RoomTools(); await tools.start();
+  const w = work(turn), submitted: TurnResultInput[] = [];
+  w.features = [...w.features!, 'criteria-status', 'plan-changes'];
+  const send = (criteria: number) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'}, body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId,
+    result: {type: 'verdict', verdict: 'approve', affectsGoal: true, summary: 'Fine.', briefing, criteria: CHANGE_QUESTIONS.slice(0, criteria).map((_, i) => ({criterion: i + 1, status: 'met', reason: 'Yes.', evidence: 'The items.'}))}})});
+  try {
+    tools.begin(w, async () => {}, async () => false, async result => { submitted.push(result); return null; });
+    expect((await send(2)).status).toBe(409);
+    expect((await send(3)).status).toBe(200);
+    expect(submitted[0]).toMatchObject({affectsGoal: true});
   } finally { await tools.close(); }
 });

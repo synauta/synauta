@@ -55,7 +55,7 @@ export const WorkPlanUpdate = z.strictObject({finalApproval: z.boolean().optiona
 }).refine(v => v.finalApproval !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
 /** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
 export const WorkPlanAnswer = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
-/** Asks the planner to propose the items again, with the owner's note. */
+/** Asks the planner to propose the items again, or for a change of a running plan, with the owner's note. */
 export const WorkPlanRevise = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000)});
 export const WorkPlanStart = z.strictObject({finalApproval: z.boolean().optional(), decisionId: EntityId.optional(),
   itemIds: z.array(EntityId).min(1).max(WORK_PLAN_MAX_ITEMS).refine(v => new Set(v).size === v.length, 'Duplicate item'),
@@ -90,6 +90,8 @@ export const WorkPlanItemView = z.strictObject({
   dependsOn: z.array(EntityId).default([]), independent: z.boolean().default(false),
   /** Who added the item: the owner, the planner, or a maker's approved split. */
   origin: z.enum(['owner', 'planner', 'split', 'lead']).default('owner'),
+  /** It waits while a change of the plan that affects it is decided. */
+  held: z.boolean().default(false),
   /** The owner changed a proposed item, so a revision keeps it. */
   edited: z.boolean().default(false),
   /** The item ended without being accepted, and the owner let its dependants go on without it. */
@@ -105,7 +107,31 @@ export const WorkPlanItemView = z.strictObject({
   /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
   actor: AssistantActor.optional(),
 });
+/** One part of a change of a running plan, as the owner reads it. */
+export const PlanChangePart = z.strictObject({
+  kind: z.enum(['added', 'removed', 'split', 'title', 'brief', 'criteria', 'dependencies', 'goal', 'goal_page', 'budget']),
+  /** The item it is about; null for the goal and the budget. */
+  item: z.string().nullable(), before: z.string().default(''), after: z.string().default(''),
+});
+/** A change of a running plan: who asked, why, what changed, who reviewed it, and what waited. */
+export const PlanChangeView = z.strictObject({
+  id: EntityId, step: z.enum(['queued', 'writing', 'review', 'owner', 'applied', 'refused', 'declined']),
+  /** The agent that asked; null for the owner, or an assistant named in `actor`. */
+  requestedBy: EntityId.nullable(), actor: AssistantActor.optional(),
+  reason: z.string(), evidence: z.string().optional(), items: z.array(z.string()),
+  summary: z.string().nullable(), parts: z.array(PlanChangePart),
+  /** The owner decides, because it touches the goal, the budget or something the goal page names. */
+  changesGoal: z.boolean(),
+  reviewedBy: EntityId.nullable(),
+  refusals: z.array(z.strictObject({by: EntityId, reason: z.string(), recommendation: z.string()})),
+  waited: z.array(z.string()), workItemId: EntityId.nullable(),
+  createdAt: z.iso.datetime(), decidedAt: z.iso.datetime().nullable(),
+});
 export const WorkPlanView = z.strictObject({
+  /** Rises with every change of the items or the budget. */
+  version: z.number().int().default(1),
+  /** Changes since work started, newest first. */
+  changes: z.array(PlanChangeView).default([]),
   roomChecksNotRequired: ChecksNotRequired.optional(),
   /** Its fixed code, such as "WEB-P2". Null from an older server. */
   code: z.string().nullable().default(null),
@@ -160,6 +186,7 @@ export const WorkPlanEventView = z.strictObject({id: EntityId, type: z.string(),
 
 export type WorkPlan = z.infer<typeof WorkPlanView>;
 export type WorkPlanItem = z.infer<typeof WorkPlanItemView>;
+export type PlanChangeItem = z.infer<typeof PlanChangeView>;
 export type WorkPlanInput = z.infer<typeof WorkPlanCreate>;
 
 /** Prefer a different model when the room has one. */

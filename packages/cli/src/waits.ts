@@ -72,7 +72,7 @@ export const itemCode = (i: WorkPlan['items'][number]) => i.code ?? `#${i.positi
 /** The step an item is at: "make 1". */
 export const step = (i: Pick<WorkItem, 'code' | 'planPosition' | 'stage' | 'round'>) => [!i.code && i.planPosition ? `#${i.planPosition}` : '', i.stage ? `${i.stage} ${i.round}` : ''].filter(Boolean).join(' · ');
 /** Gates where accepting does not accept the work itself, so blocking checks do not matter. */
-const NOT_THE_WORK = ['approve_plan', 'approve_split', 'review_proposal', 'confirm_goal'];
+const NOT_THE_WORK = ['approve_plan', 'approve_split', 'review_proposal', 'confirm_goal', 'plan_change'];
 
 export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   const {run} = look, link = look.page.item(item.id, item.roomId), id = itemKey(item), at = ['--item', item.id, '--wait', id] as const;
