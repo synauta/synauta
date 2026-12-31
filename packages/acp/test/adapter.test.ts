@@ -690,6 +690,21 @@ it.each(['plain','subfolder'])('asks in the original %s directory when no copy i
   expect(result.text).toBe('Not approved');
   expect((await events()).find(e=>e.type==='session')?.cwd).toBe(source);
 });
+it('shows a Codex change and keeps a Hermes warning out of the agent’s words without an item copy',async()=>{
+  await executor.close();
+  const source=join(root,'source');
+  await mkdir(source);
+  const hermes={toolCall:{title:'flagged as dangerous: pnpm test',kind:'execute',content:[{type:'content',content:{type:'text',text:'flagged as dangerous\n$ pnpm test'}}],
+    rawInput:{command:'pnpm test',description:'flagged as dangerous'}},options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]};
+  for(const [kind,message] of [['codex','fixture:bound-codex'],['hermes','fixture:asks '+JSON.stringify([hermes])]] as const){
+    const w=await boundWork(source,message,kind), asked:{detail:string;facts?:{proof?:unknown}}[]=[];
+    await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{asked.push(q);return {status:'selected',optionId:'no'};});
+    await executor.close();
+    expect(asked[0]!.facts?.proof).toBeUndefined();
+    if(kind==='codex') expect(asked[0]!.detail).toContain('-before\n+++ ');
+    else expect(asked[0]!.facts).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
+  }
+});
 it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate launch and session copy',async kind=>{
   await executor.close();
   const source=join(root,'source');
