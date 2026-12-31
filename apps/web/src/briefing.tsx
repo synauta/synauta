@@ -15,7 +15,7 @@ export function briefingSource(briefing: BriefingValue, name: (participantId: st
 }
 
 /** Synauta's own briefings whose decision only names the options, which the card has as buttons. The others say what to check or repair first. */
-const ONLY_OPTIONS = ['missed_steps', 'limit', 'legacy_connector', 'plan_limit', 'plan_lead_ask', 'plan_milestone', 'plan_paused', 'plan_item_ended', 'plan_status'];
+const ONLY_OPTIONS = ['missed_steps', 'limit', 'legacy_connector', 'plan_limit', 'plan_milestone', 'plan_paused', 'plan_item_ended', 'plan_status'];
 /** Whether a card asks its question in place of the briefing's own list of options. */
 export function asksInstead(briefing: BriefingValue | null | undefined): boolean {
   return briefing?.source === 'system' && (ONLY_OPTIONS.includes(briefing.reason ?? '') || briefing.reason === 'turn_failed' && /^(Choose one: |请选择：)/.test(briefing.decision));

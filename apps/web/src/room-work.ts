@@ -47,7 +47,7 @@ export function planProgress(plan: WorkPlan): PlanProgress {
  * Action approvals have their own Inbox entry. A lead working alone needs no owner vote. */
 export function pendingWork(items: readonly WorkItem[], plans: readonly WorkPlan[], surface: 'room' | 'inbox' = 'inbox') {
   const waitingItems = items.filter(i => itemWaits(i) && (ownWork(i) || i.pending || i.decision)
-    && (surface === 'room' || i.pending?.kind !== 'approval_pending') && i.pending?.kind !== 'with_lead');
+    && (surface === 'room' || i.pending?.kind !== 'approval_pending'));
   const waitingPlans = plans.filter(p => {
     if (p.decision || p.state === 'paused' || p.waitingFor === 'acceptance') return true;
     if (p.waitingFor === 'blocked') return p.items.some(i => ['failed','stopped'].includes(i.status) && !i.replacedBy.length);

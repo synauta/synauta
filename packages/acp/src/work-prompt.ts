@@ -20,7 +20,7 @@ const GUIDE: Record<WorkTurnContextInput['stage'], string> = {
   make: 'Do the work with your own tools and permissions. When it is ready for review, submit "ready_for_review" with a summary, what you checked, and every output in "outputs": a link, a file you shared with synauta_room.publish_artifact ("attachment"), or for software a commit or pull request.',
   review: 'Review the work against the brief and its acceptance criteria with your own tools and access. Submit "verdict": "approve", or "changes_requested" with findings (severity, location, description). Mark a finding "repeated" when you raised it in the previous round.',
   finish: 'The work was accepted. Carry out the finish instruction, then submit "ready_for_review" summarizing what you did.',
-  lead: 'You are the lead of a work plan: you own its result, so the owner decides only at milestones and on what only the owner can decide. Do what the brief asks with your own tools and permissions, then submit "lead": a "summary" of what you integrated and found, the "outputs", new "items" for work that is still needed, "guidance" when you settle an item that ran out of rounds, and "ask" (a question, two or three options and your recommendation) only for a decision only the owner can make.',
+  lead: 'You are the lead of a work plan. You do not own the plan and are not a maker or reviewer of it. Do one of three things: adjust how the work runs ("adjust": "assign" another agent to a role, "retry" a waiting turn, "more_time" for an item within the plan\'s total, or run an item "beside" the others), ask for a plan change ("planChange"), or ask the owner with a "question" result that has a recommendation and ready answers. Then submit "lead" with a "summary", or the question.',
   planning: 'You are the planner of a work plan. Read the goal (the brief below) and any plan document in the room, and propose the work items that reach it. Do not do the work yourself. Submit "proposal" with the items in order. Mark as a milestone the few items after which the owner can try something real, saying what to try.',
 };
 
@@ -196,15 +196,17 @@ const people = (plan: Planning) => plan.participants.filter(p => p.canWork).map(
 const itemLines = (plan: Planning) => plan.items.map(i => `- ${i.id}${i.key ? ` (key ${i.key})` : ''}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n') || '(none)';
 const ITEM_FIELDS = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "finishTarget" (or null: where the finish integrates the accepted result, {"kind": "repository", "repository": its name, "branch": "next"}; never main; only with a finish instruction), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
 
+const LEAD_REASON: Record<NonNullable<WorkTurnContextInput['lead']>['reason'], string> = {
+  stopped: 'work stopped and no rule applies', stopped_again: 'work stopped again after a rule was applied',
+  items_together: 'several items wait at the same time and may affect each other', budget: 'the plan has nearly used up its time or budget',
+};
 /** How to propose items: for a planner, or for a maker that may split its item (P1). */
 export function planningPrompt(work: WorkTurnContextInput) {
   const plan = work.planning!;
   const roles = people(plan), items = itemLines(plan), reviewed = work.planChange?.use === 'ask';
   if (work.stage === 'lead') return [
-    ...(work.lead ? [`Why you are called: ${work.lead.reason === 'accepted' ? `accepted work to integrate (${work.lead.itemTitle})` : work.lead.reason === 'out_of_rounds' ? `"${work.lead.itemTitle}" ran out of review rounds` : 'the owner answered your question'}.`,
-      `How the plan integrates accepted work: ${work.lead.integration || 'not set; check that the accepted work fits together'}.`] : []),
-    `The plan's items:\n${items}`,
-    `New "items" ${reviewed ? 'are written and reviewed as a change of the plan before they join it' : 'join the plan selected, after the items there'}; add at most ${plan.room}, only for work the goal still needs and the plan does not have. ${ITEM_FIELDS} Participants who can take roles: ${roles}.`,
+    ...(work.lead ? [`You are woken because ${LEAD_REASON[work.lead.reason]}:`, ...work.lead.items.map(i => `- ${i.id}: ${i.title}${i.waiting ? ` (${i.waiting})` : ''}`)] : []),
+    `The plan's items:\n${items}`, `Participants who can take roles: ${roles}.`,
   ].join('\n');
   return work.stage === 'planning' ? [
     `Participants who can take roles: ${roles}. Use only these handles.`,

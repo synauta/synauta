@@ -12,6 +12,6 @@ it('runs a failed turn again once, never a finish or a lead turn, and approves a
   expect(itemDefault({kind: 'approve_plan', detail: ''}, 'waiting_for_you', false, 'make')).toBe('accept');
   for (const kind of ['ready', 'question', 'blocked', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split'] as const)
     expect(itemDefault({kind, detail: ''}, 'waiting_for_you', false, 'make')).toBeNull();
-  expect(planDefault({state: 'paused', milestone: 'Try it.', ask: null})).toBe('resume');
-  expect(planDefault({state: 'paused', milestone: null, ask: null})).toBeNull();
+  expect(planDefault({state: 'paused', milestone: 'Try it.'})).toBe('resume');
+  expect(planDefault({state: 'paused', milestone: null})).toBeNull();
 });

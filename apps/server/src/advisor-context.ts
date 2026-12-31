@@ -88,9 +88,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     if (kind === 'plan') {
       // Proposal, split and item waits use the underlying item's target.
       if (!plan.decision) return null;
-      if (row.lead_ask) exclude(plan.leadId);
-      // A pause, milestone, limit or acceptance of the plan is Synauta's; only the lead's own question has an asker.
-      asked = row.lead_ask ? plan.leadId ?? null : null;
+      // A pause, milestone, limit or acceptance of the plan is Synauta's: it has no asker.
+      asked = null;
       decisionId = String(row.decision_id);
       question = plan.decision.question;
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};

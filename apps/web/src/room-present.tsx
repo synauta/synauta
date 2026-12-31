@@ -7,13 +7,13 @@ import { Code } from './work-code.js';
 
 const live = (item: WorkItem) => !['accepted','failed','stopped'].includes(item.state);
 export function activityFor(items: WorkItem[], participant: string) {
-  return items.filter(item => live(item) && item.pending?.kind !== 'with_lead' &&
+  return items.filter(item => live(item) &&
     (item.currentParticipantId ?? (itemWaits(item) ? item.lastParticipantId ?? item.briefing?.participantId : null)) === participant);
 }
 
 export function ActivityLink({item, open}: {item: WorkItem; open: (target: WorkTarget) => void}) {
   return <button className="present-link" onClick={() => open({kind:'item', id:item.id})}>
-    {item.pending?.kind === 'with_lead' ? 'With the lead' : itemWaits(item) ? 'Needs you' : itemState(item)} · <Code code={item.code}/>{item.title}
+    {itemWaits(item) ? 'Needs you' : itemState(item)} · <Code code={item.code}/>{item.title}
     {item.stage && <small>Turn · {item.stage} · round {item.round}</small>}
   </button>;
 }
@@ -25,7 +25,7 @@ export function AnnouncementAction({message, items, plans}: {message: Message; i
   if (target.kind === 'approval') return <button onClick={() => navigate('#approval='+target.id)}>Review action</button>;
   const item = target.kind === 'item' && items.find(i => i.id === target.id);
   const plan = target.kind === 'plan' && plans.find(p => p.id === target.id);
-  const status = item ? item.pending?.kind === 'with_lead' ? 'With the lead' : itemWaits(item) ? 'Needs you' : STATE[item.state]
+  const status = item ? itemWaits(item) ? 'Needs you' : STATE[item.state]
     : plan ? (plan.decision ? 'Needs you · ' : '') + planNeeds(plan) : null;
   return <div className="announcement-action">{status && <small>Now · {status}</small>}
     <button onClick={() => navigate(`#room=${message.roomId}&${target.kind}=${target.id}`)}>{item && item.playbook === 'plan' ? 'Open planning turn' : item && item.playbook === 'lead' ? 'Open lead turn' : target.kind === 'item' ? 'Open work item' : 'Open plan'}</button>
