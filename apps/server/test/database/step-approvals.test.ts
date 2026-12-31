@@ -221,8 +221,8 @@ it('delivers just the agent, room and item once per enabled channel, with stable
   expect(sent.size).toBe(2);
   const open = (await approvals.pending(room.id))[0]!;
   for (const payload of sent.values()) {
-    expect(payload).toMatchObject({subject:'Synauta: decide · Remote in Approval room',path:'#step='+open.id,keys:['step_requested:'+open.id]});
-    expect(payload.decisions![0]!.summary).toContain('Decide: Remote asks to allow a step.');
+    expect(payload).toMatchObject({subject:'Synauta: decide · Remote',path:'#step='+open.id,decisions:[{key:'step_requested:'+open.id}]});
+    expect(payload.decisions![0]!.summary).toContain('Remote · Approval room\nDecide: An agent asks to allow a step.');
     expect(JSON.stringify(payload)).not.toMatch(/ABCD-7890|submit_turn_result|sign_in/);
     expect(notificationLink('https://example.com',payload)).toBe('https://example.com/#step='+open.id);
   }

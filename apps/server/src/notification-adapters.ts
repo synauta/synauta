@@ -3,8 +3,8 @@ import { createHash, createHmac } from 'node:crypto';
 import { readFileSync, lstatSync } from 'node:fs';
 import { z } from '@hono/zod-openapi';
 import { EntityId } from '@synauta/contracts';
-/** `decisions`: each waiting decision with the link to its own card. `keys`: the decisions it names, kept for the delivery record only. */
-export interface NotificationPayload {subject:string;summary:string;path:string;decisions?:{summary:string;path:string}[];keys?:string[]}
+/** `decisions`: each waiting decision with the link to its own card; only `summary` and `path` are sent. */
+export interface NotificationPayload {subject:string;summary:string;path:string;decisions?:{summary:string;path:string}[]}
 export interface NotificationAdapter {channel:'email'|'webhook';targetKey:string;label:string;send(id:string,payload:NotificationPayload,signal:AbortSignal):Promise<void>}
 export type NotificationFactory=(ownerId:string)=>NotificationAdapter[];
 export class NotificationError extends Error {constructor(readonly code:string,readonly retryable=true){super(code);}}
