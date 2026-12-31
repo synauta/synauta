@@ -196,6 +196,13 @@ async function handle(message) {
       if(mode==='end'){text(sessionId,'Went on.');write({id,result:{stopReason:'end_turn'}});await decided;session.prompt=null;return;}
       const decision=await decided;await record({type:'unanswered',decision:decision??null});
       text(sessionId,'Went on.');
+    } else if(requested.includes('fixture:asks ')) {
+      // Sends the given permission requests one after another and records the answers.
+      for(const {toolCall,options,foreign} of JSON.parse(requested.slice(requested.indexOf('fixture:asks ')+13))) {
+        const decision=await request('session/request_permission',{sessionId:foreign?'another-session':params.sessionId,toolCall:{toolCallId:randomUUID(),...toolCall},options});
+        await record({type:'asked',decision});
+      }
+      text(params.sessionId,'Asked.');
     } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const signIn={tool:'Example',flow:'device',url:'https://example.com/private-marker',code:'ZXCV-5678'};
