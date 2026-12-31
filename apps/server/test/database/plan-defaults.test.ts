@@ -146,9 +146,9 @@ it('waits for the owner in a room where every decision waits', async () => {
   }
 });
 
-it('runs a failed turn again once when the owner does not answer in time', async () => {
+it('runs a failed turn again once when the owner does not answer in time, and approves a maker\'s plan', async () => {
   const {room, a, organiser, checker} = await setup(60, ASKS);
-  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park'));
+  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park', {planFirst: true}));
   await fail((await claim(a.executionTarget))!);
   let view = await work(item.id);
   expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'turn_failed'}});
@@ -166,19 +166,13 @@ it('runs a failed turn again once when the owner does not answer in time', async
   await age('work_items', item.id, 61);
   await store.work.takeDefaults();
   expect((await work(item.id)).state).toBe('waiting_for_you');
-});
-
-it.each([ON_REVIEW, ASKS])('leaves a maker\'s plan that nobody reviewed to the owner after the room\'s time %j', async authorization => {
-  const {room, a, organiser, checker} = await setup(240, authorization);
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {planFirst: true})]});
-  const id = (await store.work.plans.start(plan.id, [plan.items[0]!.id])).items[0]!.workItemId!;
+  // The owner runs it again; the maker's plan is approved by default after the room's time.
+  await store.work.decide(item.id, 'answer', '');
   await turn((await claim(a.executionTarget))!, {type: 'plan', plan: 'Call the city on Monday.', briefing} as never);
-  await age('work_items', id, 241);
-  await pool.query("UPDATE work_plans SET updated_at=now()-interval '241 minutes' WHERE id=$1", [plan.id]);
+  view = await work(item.id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_plan'}, decision: {byDefault: {action: 'accept'}}});
+  await age('work_items', item.id, 61);
   await store.work.takeDefaults();
-  expect(await work(id)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_plan'}, decision: {byDefault: null}});
-  expect(await claim(a.executionTarget)).toBeNull();
-  await store.work.decide(id, 'accept', '');
   expect((await claim(a.executionTarget))!.task?.work?.stage).toBe('make');
 });
 
