@@ -2,7 +2,7 @@
 // P1: a planner's proposal and a maker's split, checked by the connector within the turn.
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLAN_QUESTIONS, RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
 import { RoomTools } from '../src/room-tools.js';
 import { workTurnPrompt } from '../src/work-prompt.js';
 
@@ -60,7 +60,13 @@ it('tells the planner within its turn what is wrong with a proposal', async () =
     expect(await error({type: 'proposal', briefing, items: [item('a', {dependsOn: ['b']}), item('b', {dependsOn: ['a']})]})).toContain('circular dependency: a -> b -> a');
     expect(await error({type: 'proposal', items: [item('a')]})).toMatch(/^briefing_required/);
     expect(await error({type: 'split', reason: 'Big.', briefing, items: [item('a'), item('b')]})).toMatch(/^result_not_allowed_for_stage/);
-    expect((await send({type: 'proposal', briefing, items: [item('a', {dependsOn: ['kept-1']}), item('b', {maker: null, reviewers: ['@checker', 'organiser']})]})).status).toBe(200);
+    const turn = w.task!.work!;
+    turn.acceptance = PLAN_QUESTIONS;
+    expect(workTurnPrompt(turn)).toContain('early milestone');
+    const goalPage = {outcomes: [{use: 'A clean park', deliveredBy: [{item: 'a', criterion: 1}]}],
+      excluded: [], decisions: [], inputs: [], signIns: [], authorizations: [], personalTests: [], commands: [], time: 'One day', cost: 'Free'};
+    expect(await error({type: 'proposal', briefing, goalPage, items: [item('a')]})).toContain('Missing criterion 1');
+    expect((await send({type: 'proposal', briefing, goalPage, items: [item('a', {acceptance: ['No litter'], dependsOn: ['kept-1']}), item('b', {maker: null, reviewers: ['@checker', 'organiser']})]})).status).toBe(200);
     expect(submitted[0]).toMatchObject({type: 'proposal', items: [{key: 'a', dependsOn: ['kept-1']}, {key: 'b', maker: null, reviewers: ['checker', 'organiser']}]});
   } finally { await tools.close(); }
 });

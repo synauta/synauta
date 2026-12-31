@@ -34,8 +34,8 @@ const definitions = [
     action: z.enum(['options','templates','projects'])
   }),
   tool('inbox', 'Read pending decisions. Show the owner the full text of each choice before sending it.', {room: room.optional(), page: number}),
-  tool('propose_plan', 'Ask a room planner by handle to propose items from inline goal text. Wait for the owner before starting.', {
-    room, planner: text, goal: text, title: optional
+  tool('propose_plan', 'Ask a plan maker and a different reviewer to prepare a goal page. Omit reviewer to prefer a different model. Wait for the owner before starting.', {
+    room, planner: text, reviewer: optional, goal: text, title: optional
   }),
   tool('plans', 'Show a plan or item, revise with text, edit items, or control a plan. Start or resume only on owner instruction with Start plans. Accept work is needed for proposals, plans whose room accepts reviewed work, and acceptance. Answer only as directed.', {
     action: z.enum(['show','item','revise','add','edit','remove','rerun','start','answer','accept','pause','resume','stop']),
