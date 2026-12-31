@@ -39,8 +39,8 @@ export const NoRepository = () => <p role="note">This room has no repository, so
 export function Allowances({room, busy, withdraw}: {room: Room; busy: boolean; withdraw: (id: string) => void}) {
   if (!room.exceptions.length) return <p className="muted">None.</p>;
   return <ul>{room.exceptions.map(e => <li key={e.id}>
-      <span><strong>{e.target}</strong>{e.version && ` · version ${e.version}`}<small>{e.row === 'own_work'
-        ? `${e.itemCode ? `Only in ${e.itemCode}, until it ends` : 'In every item of this room'} · ${PROJECT_CODE_WARNING}`
+      <span><strong>{e.target}</strong>{e.repository && ` · ${e.repository}`}{e.version && ` · version ${e.version}`}<small>{e.row === 'own_work'
+        ? `${e.itemCode ? `Only in ${e.itemCode}, until it ends` : 'In every item of this room'}${e.bindingId && e.bindingId !== room.repositoryBindingId ? ' · no effect now, because the room uses another repository' : authorizationValue(room.authorization, 'own_work') !== 'automatic' ? ` · no effect now, because “${AUTHORIZATION_ROWS.own_work.label}” asks you` : ''} · ${PROJECT_CODE_WARNING}`
         : `${AUTHORIZATION_ROWS[e.row].label}${authorizationValue(room.authorization, e.row) !== 'ask' ? ' · no effect now, because the action does not ask' : ''}`}
         {' · '}Allowed by {e.allowedBy}, <time dateTime={e.createdAt}>{new Date(e.createdAt).toLocaleString()}</time></small></span>
       <button type="button" disabled={busy} aria-label={`Withdraw ${e.target}`} onClick={() => withdraw(e.id)}>Withdraw</button></li>)}</ul>;

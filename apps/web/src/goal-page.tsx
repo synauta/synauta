@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {useEffect, useState} from 'react';
-import {PROJECT_CODE_WARNING, ProjectCommand, type Room, type WorkPlan} from '@synauta/contracts';
+import {AUTHORIZATION_ROWS, authorizationValue, PROJECT_CODE_WARNING, ProjectCommand, type Room, type WorkPlan} from '@synauta/contracts';
 import {api, errorText} from './api.js';
 import {navigate} from './work-navigation.js';
 import {Code} from './work-code.js';
@@ -52,10 +52,11 @@ export function ExpectedCommandList({room, commands, busy, allow}: {room: Room |
   return <>
     <ul className="expected-commands">{commands.map((command, i) => {
       const exact = ProjectCommand.safeParse(command).success;
-      const allowed = room?.exceptions.some(e => e.row === 'own_work' && !e.itemId && e.target === `Repository command · ${command}`);
+      const allowed = room?.exceptions.some(e => e.row === 'own_work' && !e.itemId && e.bindingId === room.repositoryBindingId && e.target === `Repository command · ${command}`);
       return <li key={i}><code>{command}</code>{' '}
         {!room ? null : !exact ? <small className="muted">Synauta cannot allow this command by rule, so it asks each time.</small>
           : !room.repositoryBindingId ? <small className="muted">Asks each time: this room has no repository.</small>
+          : authorizationValue(room.authorization, 'own_work') !== 'automatic' ? <small className="muted">Asks each time: “{AUTHORIZATION_ROWS.own_work.label}” is set to ask you.</small>
           : allowed ? <small>Allowed in this room. You can withdraw it in Room settings.</small>
           : <button type="button" disabled={busy} aria-label={`Allow ${command} in this room`} onClick={() => allow(command)}>Allow in this room</button>}</li>;
     })}</ul>

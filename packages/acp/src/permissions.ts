@@ -10,8 +10,12 @@ const cancelled: RequestPermissionResponse = {outcome: {outcome: 'cancelled'}};
 /** Synauta's owner approval view takes this many characters of a step's serialized input. */
 export const APPROVAL_DETAIL_LIMIT = 4000;
 export const printable = (value: string) => [...stripVTControlCharacters(value)].filter(char => char === '\n' || char === '\t' || (char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).join('').slice(0, 12000);
-export function permissionDisplay(call: RequestPermissionRequest['toolCall']) {
-  const {title, detail} = approvalDisplay(call.title ?? '', call.rawInput === undefined ? '' : JSON.stringify(call.rawInput));
+const lines = (text: string, mark: string) => text.split('\n').map(line => mark + line).join('\n');
+/** The step's input and its changes. Codex sends a file change's diff only with the tool call before the request: `earlier`. */
+export function permissionDisplay(call: RequestPermissionRequest['toolCall'], earlier?: RequestPermissionRequest['toolCall']['content']) {
+  const diffs = (call.content?.length ? call.content : earlier ?? []).flatMap(c => c.type === 'diff'
+    ? [[...c.oldText != null ? [`--- ${c.path}`, lines(c.oldText, '-')] : [], `+++ ${c.path}`, lines(c.newText, '+')].join('\n')] : []);
+  const {title, detail} = approvalDisplay(call.title ?? '', [...call.rawInput === undefined ? [] : [JSON.stringify(call.rawInput)], ...diffs].join('\n'));
   return {title:printable(title).trim(), detail:printable(detail)};
 }
 export function serializePermissions(handler: PermissionHandler): PermissionHandler {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
-import { AuthorizationRow } from './authorization.js';
+import { AuthorizationRow, AuthorizationValue } from './authorization.js';
 import { EntityId } from './rooms.js';
 
 /**
@@ -62,6 +62,8 @@ export const StepApprovalWait = z.strictObject({fencingToken: z.number().int().p
 export const StepApprovalView = z.strictObject({
   facts: StepFacts.optional(),
   row: AuthorizationRow.nullable().optional(),
+  /** What the room's table says for that row now. */
+  rowValue: AuthorizationValue.nullable().default(null),
   id: EntityId,
   roomId: EntityId,
   roomTitle: z.string(),

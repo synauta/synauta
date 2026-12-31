@@ -74,7 +74,7 @@ it('shows the tool and safe details on both the open and answered sign-in step',
 
 const facts = {kind: 'command' as const, target: 'pnpm test', reversible: null, agentReason: 'Check that the tests still pass',
   proof: {binding: '00000000-0000-4000-8000-000000000001', item: '00000000-0000-4000-8000-000000000002', rule: 'command' as const}};
-const command = {...step('s6', 'i1'), itemCode: 'WEB-7', repository: 'example/app', title: 'cd /workspace/copy && pnpm test', detail: '$ pnpm test', facts, row: 'own_work' as const, allow: ['item', 'room'] as ('item' | 'room')[]};
+const command = {...step('s6', 'i1'), itemCode: 'WEB-7', repository: 'example/app', title: 'cd /workspace/copy && pnpm test', detail: '$ pnpm test', facts, row: 'own_work' as const, rowValue: 'automatic' as const, allow: ['item', 'room'] as ('item' | 'room')[]};
 const card = (item: StepApproval) => html(createElement(StepApprovalCard, {item, done: () => {}}));
 it('shows the agent’s words, Synauta’s findings, a refusal and the closed exact step, in this order', () => {
   const text = card(command), at = (part: string) => text.indexOf(part);
@@ -101,8 +101,23 @@ it('names exactly what each wider answer covers, and offers it only where the se
   const text = card(command);
   expect(text).toContain('“pnpm test” runs without asking in WEB-7 until WEB-7 ends. Other items still ask.');
   expect(text).toContain('in every item of this room that works in the repository example/app, until you withdraw it in Room settings.');
-  expect(text.match(/can do whatever that code does/g)).toHaveLength(2);
-  const del = card({...command, facts: {...facts, kind: 'delete', target: 'data', reversible: false}, row: 'delete', allow: [], options: [...command.options, {optionId: 'always', name: 'Always allow', kind: 'allow_always'}]});
+  expect(text.match(/can do whatever that code does/g)).toHaveLength(1);
+  const del = card({...command, facts: {...facts, kind: 'delete', target: 'data', reversible: false}, row: 'delete', rowValue: 'ask', allow: [], options: [...command.options, {optionId: 'always', name: 'Always allow', kind: 'allow_always'}]});
   expect(del).not.toContain('Allow for this work item'); expect(del).not.toContain('Allow in this room'); expect(del).not.toContain('Always allow');
   expect(del).toContain('“Delete data or change permissions” is set to ask you.'); expect(del).toContain('<dd>No</dd>');
+});
+it('says which row asks, keeps several one-time choices under their own names, and warns before a test runs once', () => {
+  const asking = card({...command, rowValue: 'ask', allow: []});
+  expect(asking).toContain('“Work in one’s own branch or copy, and submit it for review” is set to ask you.');
+  expect(asking).not.toContain('Allow for this work item'); expect(asking).not.toContain('not allowed this command yet');
+  // A command that Synauta could not place in the item's copy: one answer, and still the warning.
+  const unplaced = card({...command, facts: {...facts, proof: undefined}, allow: []});
+  expect(unplaced).toContain('could not confirm that it stays in the item’s own copy');
+  expect(unplaced.match(/can do whatever that code does/g)).toHaveLength(1);
+  // Codex offers two one-time choices for the rest of its turn.
+  const turn = card({...command, allow: [], options: [{optionId: 'turn', name: 'Allow for this turn', kind: 'allow_once'}, {optionId: 'strict', name: 'Allow for this turn with strict review', kind: 'allow_once'}, {optionId: 'no', name: 'Deny', kind: 'reject_once'}]});
+  for (const name of ['Allow for this turn', 'Allow for this turn with strict review']) expect(turn).toMatch(new RegExp(`<button[^>]*>${name}</button>`));
+  expect(turn).not.toContain('>Allow once<'); expect(turn).not.toContain('Only this step is done');
+  expect(turn).toContain('it may cover more than this one step');
+  expect(card({...command, detail: ''})).toContain('The program sent only this title.');
 });

@@ -32,10 +32,10 @@ function targetText(target: string, plan: string | null) {
 }
 export async function exceptions(db: Pool | PoolClient, roomId: string): Promise<ExceptionView[]> {
   // An allowance for one work item ends with the item.
-  const rows = (await db.query<Row>(`SELECT e.*,r.code||'-'||p.ref||' '||p.title AS plan,work_code(i.room_id,i.ref) AS item_code FROM authorization_exceptions e JOIN rooms r ON r.id=e.room_id LEFT JOIN work_plans p ON e.target IN ('plan:'||p.id,'approach:'||p.id)
-    LEFT JOIN work_items i ON i.id=e.work_item_id
+  const rows = (await db.query<Row>(`SELECT e.*,r.code||'-'||p.ref||' '||p.title AS plan,work_code(i.room_id,i.ref) AS item_code,b.id AS binding_id,b.name AS repository FROM authorization_exceptions e JOIN rooms r ON r.id=e.room_id LEFT JOIN work_plans p ON e.target IN ('plan:'||p.id,'approach:'||p.id)
+    LEFT JOIN work_items i ON i.id=e.work_item_id LEFT JOIN repository_bindings b ON e.target LIKE 'command:'||b.id||':%'
     WHERE e.room_id=$1 AND e.withdrawn_at IS NULL AND (i.id IS NULL OR i.state NOT IN ('accepted','stopped','failed')) ORDER BY e.created_at,e.id`, [roomId])).rows;
-  return rows.map(e => ExceptionView.parse({id: e.id, row: e.row, target: targetText(String(e.target), e.plan as string | null), version: e.version, itemId: e.work_item_id, itemCode: e.item_code ?? null, allowedBy: e.allowed_by, createdAt: (e.created_at as Date).toISOString()}));
+  return rows.map(e => ExceptionView.parse({id: e.id, row: e.row, target: targetText(String(e.target), e.plan as string | null), version: e.version, itemId: e.work_item_id, itemCode: e.item_code ?? null, bindingId: e.binding_id ?? null, repository: e.repository ?? null, allowedBy: e.allowed_by, createdAt: (e.created_at as Date).toISOString()}));
 }
 /** Only the owner names an exception, and only for a row that asks. Caller holds the room lock. Returns what the room is told. */
 export async function addException(c: PoolClient, room: Row, raw: unknown) {

@@ -45,6 +45,7 @@ export function StepApprovalCard({item, done}: {item: StepApproval; done: () => 
         {(!program || Date.parse(program) > Date.parse(item.expiresAt)) && <>Synauta waits until <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString()}</time> at most. </>}
         Without an answer the step is not done, and the agent can ask again.</p>
       <p className="decision-question"><strong>Allow this step?</strong></p>
+      {item.facts?.kind === 'command' && <p className="small-note" role="note">{PROJECT_CODE_WARNING}</p>}
       <CardOptions options={options} busy={busy}/>
       {error && <p role="alert" className="error">{error}</p>}
     </DecisionFrame>
@@ -65,7 +66,8 @@ const said = (step: StepApproval) => {
 function why(step: StepApproval) {
   const facts = step.facts, row = step.row;
   if (!facts || !row) return 'No row of the room’s table fits this step, so it asks you.';
-  if (row !== 'own_work') return `“${AUTHORIZATION_ROWS[row].label}” is set to ask you.`;
+  if (step.rowValue === 'ask') return `“${AUTHORIZATION_ROWS[row].label}” is set to ask you.`;
+  if (row !== 'own_work') return `“${AUTHORIZATION_ROWS[row].label}” lets Synauta act by itself, but not for an agent’s own step, so it asks you.`;
   if (facts.kind === 'command' && facts.proof) return 'The room has not allowed this command yet.';
   return 'Synauta could not confirm that it stays in the item’s own copy, so it asks you.';
 }
@@ -81,19 +83,22 @@ function stepParts(step: StepApproval): [string, ReactNode][] {
     ['If you refuse', <p>The step is not done. The agent is told that you refused, and goes on without it or says what it needs.</p>],
     ['The exact step', <details><summary>Show the exact command or change</summary>
       <p className="step-approval-title">{step.title}</p>{step.detail && <pre className="step-approval-detail">{step.detail}</pre>}
+      {!step.detail && <p className="small-note">The program sent only this title. Synauta did not receive the command or change itself.</p>}
       {shortened && <p className="small-note">Shortened: the request was longer than Synauta keeps.</p>}</details>],
   ];
 }
 /** What each answer covers, in words. The program's own always-allow is never offered: Synauta could not list or withdraw it. */
 function stepChoices(step: StepApproval) {
-  const by = (kind: string) => step.options.find(o => o.kind === kind), once = by('allow_once'), command = step.facts?.target ?? '';
+  const allows = step.options.filter(o => o.kind === 'allow_once'), once = allows.length === 1 ? allows[0] : undefined, command = step.facts?.target ?? '';
   const item = step.itemCode ?? 'this work item', repository = step.repository ? `the repository ${step.repository}` : 'this room’s repository';
   return [
-    ...once ? [{key: once.optionId, optionId: once.optionId, label: 'Allow once', tone: 'primary' as const, leadsTo: 'Only this step is done. If the agent needs it again, it asks again.'}] : [],
+    ...once ? [{key: once.optionId, optionId: once.optionId, label: 'Allow once', tone: 'primary' as const, leadsTo: 'Only this step is done. If the agent needs it again, it asks again.'}]
+      // Some programs offer several one-time choices, such as Codex for the rest of its turn. Their own names stay, and nothing is promised.
+      : allows.map(o => ({key: o.optionId, optionId: o.optionId, label: o.name, leadsTo: 'The program’s own choice. Synauta cannot tell how much it allows: it may cover more than this one step.'})),
     ...once && step.allow.includes('item') ? [{key: 'scope:item', optionId: once.optionId, scope: 'item' as const, label: 'Allow for this work item',
-      leadsTo: `“${command}” runs without asking in ${item} until ${item} ends. Other items still ask. ${PROJECT_CODE_WARNING}`}] : [],
+      leadsTo: `“${command}” runs without asking in ${item} until ${item} ends. Other items still ask.`}] : [],
     ...once && step.allow.includes('room') ? [{key: 'scope:room', optionId: once.optionId, scope: 'room' as const, label: 'Allow in this room',
-      leadsTo: `“${command}” runs without asking in every item of this room that works in ${repository}, until you withdraw it in Room settings. ${PROJECT_CODE_WARNING}`}] : [],
+      leadsTo: `“${command}” runs without asking in every item of this room that works in ${repository}, until you withdraw it in Room settings.`}] : [],
     ...step.options.filter(o => o.kind.startsWith('reject')).map(o => ({key: o.optionId, optionId: o.optionId, label: o.kind === 'reject_once' ? 'Refuse' : 'Refuse always',
       leadsTo: o.kind === 'reject_once' ? 'The step is not done. The agent is told that you refused it.' : 'The step is not done, and the agent’s program refuses steps like it later without asking you.'})),
   ] as (Omit<CardOption, 'choose'> & {optionId: string; scope?: StepScope})[];
