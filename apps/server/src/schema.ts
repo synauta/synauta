@@ -427,6 +427,8 @@ export const workPlans = pgTable('work_plans', {
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),
   // P1 planning: the agent that proposes the items, its current planning work item, and the plan document the agents can read.
+  reviewerId: uuid('reviewer_id').references(() => roomParticipants.id), goalPage: jsonb('goal_page'), confirmed: jsonb('confirmed'),
+  exploring: boolean('exploring').default(false).notNull(), decisions: jsonb('decisions').default([]).notNull(),
   plannerId: uuid('planner_id').references(() => roomParticipants.id), planningItemId: uuid('planning_item_id').references(() => workItems.id),
   references: jsonb('references').default({}).notNull(),
   // P10: how often and how long it paused for the owner
@@ -456,7 +458,7 @@ export const workPlanItems = pgTable('work_plan_items', {
   // The proposal's name for the item, so a revision can replace it; and the items an approved split replaced it with.
   key: text('key'), replacedBy: jsonb('replaced_by').default([]).notNull(),
   // P10: what the owner can try once the item is accepted; the plan pauses there. Set when the owner was shown it.
-  milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
+  waitForMe: boolean('wait_for_me').default(false).notNull(), milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
   // The assistant that last changed it; `text` names the one that wrote its text. Both stay after later changes by the owner.
   assistant: jsonb('assistant'),
 }, t => [index('work_plan_items_plan').on(t.planId, t.position), uniqueIndex('work_plan_items_ref').on(t.planId, t.ref), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);

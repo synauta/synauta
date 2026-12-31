@@ -174,7 +174,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
       // P10: only owners with a decision past its room's time take defaults, found in one query.
       const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE ${DEFAULTABLE} AND ${DEFAULT_AT} <= now()
-        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.lead_ask IS NULL AND r.status='active'
+        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.reviewer_id IS NULL AND p.lead_ask IS NULL AND r.status='active'
           AND p.briefing->>'reason'='plan_milestone' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
       let failed = false;
       for (const row of rows) {

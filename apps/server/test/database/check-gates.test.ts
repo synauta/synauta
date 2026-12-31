@@ -3,6 +3,7 @@
 // stops an item from completing. Reviewers cannot approve while one is known to fail, the owner sees them first
 // and waives them only with a note, a passing rerun supersedes a failure with its provenance, and a finish whose
 // checks fail waits for the owner.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -33,7 +34,7 @@ async function setup(features: {reviewer?: Feature[]} = {}) {
 /** A plan in a room that accepts reviewed work, with one item. */
 async function inPlan(s: Awaited<ReturnType<typeof setup>>, extra: object = {}) {
   await store.updateRoom(s.room.id, {authorization: ON_REVIEW});
-  const plan = await store.work.plans.create(s.room.id, {title: 'Fair', items: [s.spec(extra)]});
+  const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Fair', items: [s.spec(extra)]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   return {plan, id: (await store.work.plans.get(plan.id)).items[0]!.workItemId!};
 }
@@ -409,7 +410,7 @@ it('refuses an approval that would leave a failure without a commit while the de
 
 it('combines live room, plan and item exemptions and restores only room-only checks at acceptance', async () => {
   const s = await setup();
-  const plan = await store.work.plans.create(s.room.id, {title: 'Drafts', items: [s.spec()]});
+  const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Drafts', items: [s.spec()]});
   const id = (await store.work.plans.start(plan.id, [plan.items[0]!.id])).items[0]!.workItemId!;
   await store.updateRoom(s.room.id, {checksNotRequired: ['Preview', 'docs', 'Layout']});
   expect(await store.work.plans.update(plan.id, {checksNotRequired: ['Docs', 'Spelling']}))

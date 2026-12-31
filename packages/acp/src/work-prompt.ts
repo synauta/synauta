@@ -135,6 +135,7 @@ export function guidancePrompt(texts: readonly string[]) {
 /** How a reviewer reports on each acceptance criterion (P2). */
 export function criteriaPrompt(work: WorkTurnContextInput) {
   return [
+    work.playbook === 'plan' ? 'Review both the latest goalPage and the items. For each question include criterion (one-based), status (met or not_met), reason (your answer) and evidence (specific items, criteria or facts). Name missing parts in findings.' :
     'In the verdict, give every acceptance criterion an entry in "criteria": "criterion" (its number below), "status" ("met", "not_met" or "not_checked") and "reason" (what you checked and found, or why you could not check it). Approve only when no criterion is not met.',
     ...work.acceptance.map((a, i) => `${i + 1}. ${a}`),
   ].join('\n');
@@ -183,6 +184,11 @@ export function planningPrompt(work: WorkTurnContextInput) {
     `Participants who can take roles: ${people}. Use only these handles.`,
     plan.items.length ? `The plan's items so far. Kept items stay as they are; do not repeat them. The others are replaced by your proposal: give an item the same key as the one it replaces, so items that depended on the old one depend on yours. An item that a kept item or one of yours depends on, and that you do not replace, stays:\n${items}` : 'The plan has no items yet.',
     `Propose at most ${plan.room} items. ${fields}`,
+    ...(work.acceptance.length ? [
+      'Submit goalPage alongside items, in the owner’s briefing language. Include outcomes, each with use (what the owner can use) and deliveredBy (one or more {item: item key, criterion: acceptance number starting at 1}).',
+      'Include these arrays of strings, empty when none: excluded, decisions, inputs (what to provide), signIns, authorizations, personalTests (tests needing their own phone or account), commands (exact expected commands). Give time and cost as strings. List no credentials.',
+      'For anything the owner sees or uses, include an early milestone saying what to try. Work continues unless the item has waitForMe: true. When exploring, compare options on the owner’s priorities and keep earlier decisions.',
+    ] : []),
     'The proposal needs a "briefing" for the owner: what it covers, what it leaves out, and what to decide.',
   ].join('\n') : [
     `If this item is too large for one piece of work, you may submit "split" instead: a "reason", two to ten "items" that replace it in the plan, and a "briefing" for the owner, who approves the split or sends it back. ${fields} Participants who can take roles: ${people}.`,

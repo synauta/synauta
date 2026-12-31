@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Steps that nobody answered: how their requests end, what the owner can choose, and what the next turn is told.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -25,7 +26,7 @@ async function setup(inPlan = false) {
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
   for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch', 'step-approvals'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const spec = WorkItemCreate.parse({title: 'Publish the notes', brief: 'Publish the meeting notes.', makerId: maker.id, reviewerIds: [reviewer.id]});
-  const plan = inPlan ? await store.work.plans.create(room.id,{title:'Notes',items:[spec]}) : null;
+  const plan = inPlan ? await legacyPlan(store.work.plans, room.id,{title:'Notes',items:[spec]}) : null;
   const item = plan ? {id:(await store.work.plans.start(plan.id,[plan.items[0]!.id])).items[0]!.workItemId!} : await store.work.create(room.id,spec);
   const machine = a.executionTarget.slice(7);
   return {room, plan, item, machine, claim: async () => (await runners.claim(machine, randomUUID())).work!, view: async () => (await store.work.get(item.id)).item,

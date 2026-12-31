@@ -258,7 +258,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'step-rules','release-restore','ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'step-rules','reviewed-plans','release-restore','ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){

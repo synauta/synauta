@@ -3,6 +3,7 @@
 // agent whose connector reports integrations. The agent integrates the reviewed commit into the target with its
 // own tools and reports a structured integration; the item completes only when that integration is valid and no
 // required check blocks. Synauta records what the agent reported and runs no Git.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -199,7 +200,7 @@ it('creates one finish turn when the owner accepts twice at the same time', asyn
 it('carries the target from a plan item to its work item, and a room that accepts reviewed work starts the finish', async () => {
   const s = await setup();
   await store.updateRoom(s.room.id, {authorization: ON_REVIEW});
-  const plan = await store.work.plans.create(s.room.id, {title: 'Fair', items: [s.spec()]});
+  const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Fair', items: [s.spec()]});
   expect(plan.items[0]!.spec.finishTarget).toEqual(TARGET);
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;

@@ -13,11 +13,11 @@ export function seatId(seats: Seat[], handle: string) {
 }
 
 /** The request that creates a plan and asks its planner to propose the items, from a goal or plan document file. */
-export function planRequest(goalText: string, plannerId: string, title?: string) {
+export function planRequest(goalText: string, plannerId: string, reviewerId: string, title?: string) {
   const goal = goalText.trim();
   if (!goal) throw new Error('The goal file is empty');
   if (goal.length > 20000) throw new Error('The goal file is longer than 20,000 characters');
-  return {title: (title ?? goal.split('\n')[0]!.replace(/^#+\s*/, '')).slice(0, 200), goal, planner: {participantId: plannerId}};
+  return {title: (title ?? goal.split('\n')[0]!.replace(/^#+\s*/, '')).slice(0, 200), goal, planner: {participantId: plannerId, reviewerId}};
 }
 
 /** A plan's items as the CLI shows them: in order, with status, outcome, roles and dependencies by position. */
