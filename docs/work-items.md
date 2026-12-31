@@ -40,7 +40,8 @@ A code is only a name. It gives nobody access.
 The room's [rules](room-rules.md) reach the maker and reviewer with every turn;
 the templates include maker, reviewer and tester instructions.
 
-Optional: ask the maker for a plan first (**Approve plan**), and give a finish
+Optional: ask the maker for a plan first; the room's
+[table](#what-a-room-may-do-by-itself) says whether it waits for you. And give a finish
 instruction such as "open a pull request" that the maker carries out after you
 accept. A finish instruction can name a **finish target**, where the accepted
 result is integrated; see [Integrating accepted work](#integrating-accepted-work).
@@ -416,7 +417,7 @@ rows if you want. A new room starts at Balanced.
 | Retry, replace an agent, extend an item within the plan's total | Automatic | Automatic | Automatic | Synauta |
 | Accept work that its reviewers approved | Ask me | Automatic | Automatic | Synauta |
 | Add accepted work to a shared version that is not final | Ask me | Automatic | Automatic | The agent; Synauta decides when it starts |
-| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta; an item's plan and a split wait for you, because nobody reviews them yet |
+| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta; a split waits for you, because nobody reviews it yet |
 | Architecture and important data structures | Ask me | Ask me | Automatic after review, and tell me | The agent |
 | Add a free dependency or external service | Ask me | Ask me | Automatic | The agent |
 | Spend money or exceed the plan's total | Ask me | Ask me | Ask me | The agent; Synauta enforces the plan's total |
@@ -436,6 +437,14 @@ reviewed source on which every required check ran, or "Integrate the reviewed wo
 destination and report checks" for work outside a repository. Anything unclear
 waits for you. The item's history shows each automatic step and the row that
 allowed it.
+
+**A maker's plan.** When an item plans first, the plan follows the first row: it
+changes nothing in the work plan, and the finished work is reviewed. If the row
+is Automatic, the work starts without you, and the reviewer is told that you did
+not review the plan. If it is Ask me, the plan waits for you, or for the
+[room's time](work-plans.md#what-goes-on-without-you). The maker asks you first about a choice
+that another row leaves to you, such as a new dependency. That question always
+waits.
 
 **One exact target.** An action that asks can be automatic for one target that
 you name in room settings: a repository, a test environment, a service. It

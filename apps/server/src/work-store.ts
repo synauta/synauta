@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
 import type { WorkDecision } from '@synauta/contracts';
-import { fullCommitId, readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, CHECKS_NOT_REQUIRED_MAX, publicText, type AuthorizationRow, releaseOf, destinationTarget, planTarget, repositoryTarget, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { fullCommitId, readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, CHECKS_NOT_REQUIRED_MAX, publicText, type AuthorizationRow, releaseOf, destinationTarget, approachTarget, planTarget, repositoryTarget, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import { cleanProjectText, enqueueSuggestion } from './contitext-outbox.js';
 import type { PreparedContext } from './context.js';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
@@ -900,7 +900,7 @@ export class WorkStore {
    */
   private async authorizedNow(c: PoolClient, room: Row, item: Row, features: string[]) {
     const target = FinishTarget.safeParse(item.finish_target).data, release = item.finish_target ? null : releaseOf(item.finish_instruction as string | null);
-    if (item.stage === 'plan') return [];
+    if (item.stage === 'plan') return ['The work on your plan may start without the owner. If it needs a choice of architecture or important data structures, a new dependency or service, spending, or a change of the goal, and that kind of action asks the owner here, do not return the plan yet: end with "question" and ask for that choice first.'];
     if (item.stage !== 'finish') return [
       ...target && await this.may(c, room, item, 'own_work') ? [`Authorized now: push this item’s own work branch in ${target.repository} and open its review into ${target.branch}.`] : [],
       ...release ? [`This item’s finish is a release of version ${release.version} to ${release.destination}. ${features.includes('release-restore') ? 'In "ready_for_review" say in "restore" how the previous version is restored' : 'This connector cannot report how the previous version is restored, so the owner decides about the release'}.`] : [],
@@ -1333,13 +1333,19 @@ export class WorkStore {
       return;
     }
     if (result.type === 'split') {
-      // Nobody reviews a split or an item's plan yet, and a change of the plan is automatic only after review (C1).
+      // Nobody reviews a split yet, and a change of the plan is automatic only after review (C1).
       await this.wait(c, item, {kind: 'approve_split', detail: [`The maker proposes to split this item into ${result.items.length}: ${result.reason}`, ...result.items.map((i, n) => `${n + 1}. ${i.title}`), 'Accept to replace this item with them in the plan, or send it back with a note to continue the item as it is.'].join('\n').slice(0, 4000)},
         {stage: 'make', role: 'maker', participantId: String(item.maker_id), round, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
       return;
     }
     if (result.type === 'plan') {
       const make: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)};
+      // How a maker does its own item is its own work, not a change of the work plan: the reviewer sees it with the result (C1).
+      const plan = await this.plans.planOf(c, item.id);
+      if (await this.may(c, room, item, 'own_work', plan ? [{target: approachTarget(plan)}] : [])) {
+        await this.auto(c, item, 'own_work', 'plan_approved', 'the work on the maker\'s plan starts without the owner, as the room allows');
+        await this.start(c, room, item, {...make, carry: `Your plan. The owner did not review it:\n${result.plan}`.slice(0, 3000)}); return;
+      }
       await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, make, await this.resultBriefing(c, item, turn, result, 'plan')); return;
     }
     if (result.type === 'ready_for_review') {
@@ -1347,7 +1353,7 @@ export class WorkStore {
       // Changed work: the last verdict's statuses no longer hold until a reviewer checks it again (P2).
       if ((item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>)});
       const blocking = blockingLines((await this.checkGate(c, item)).blocking);
-      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: withExternalChecks(`${blocking ? `Required checks that block completion now (report each again in your verdict):\n${blocking}\n\n` : ''}The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.restore ? `\n\nHow the previous version is restored: ${result.restore}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`, result)});
+      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: withExternalChecks(`${await this.done(c, item, 'plan_approved') ? 'The maker started on a plan that the owner did not review. It is in the earlier results: object to it in your verdict where it does not fit the brief.\n\n' : ''}${blocking ? `Required checks that block completion now (report each again in your verdict):\n${blocking}\n\n` : ''}The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.restore ? `\n\nHow the previous version is restored: ${result.restore}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`, result)});
       return;
     }
     if (result.type !== 'verdict') return;

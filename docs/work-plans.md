@@ -199,8 +199,9 @@ In a Balanced room, between milestones:
   again once, and an item that used its allowance is extended within the plan's
   total.
 
-An item's plan, when the item plans first, and a split wait for you in every
-room, because nobody reviews them yet.
+When an item plans first, the work starts on the maker's plan without you, and
+the reviewer sees the plan with the result. A split waits for you in every room,
+because nobody reviews it yet.
 
 An approval accepts an item only when every criterion is met and no required
 external check blocks; otherwise you decide. The plan's **External checks not

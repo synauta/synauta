@@ -23,11 +23,11 @@ type RowInfo = {label: string; levels: Record<AuthorizationLevel, AuthorizationV
 const row = (label: string, [careful, balanced, hands_off]: readonly [AuthorizationValue, AuthorizationValue, AuthorizationValue], enforced: keyof typeof ENFORCED, more: Pick<RowInfo, 'note' | 'automatic'> = {}): RowInfo =>
   ({label, levels: {careful, balanced, hands_off}, enforced, ...more});
 export const AUTHORIZATION_ROWS: Record<AuthorizationRow, RowInfo> = {
-  own_work: row('Work in one’s own branch or copy, and submit it for review', [A, A, A], 'told'),
+  own_work: row('Work in one’s own branch or copy, and submit it for review', [A, A, A], 'told', {note: 'When an item plans first, Synauta starts the work on the maker’s plan by this row.'}),
   run: row('Retry, replace an agent, extend an item within the plan’s total', [A, A, A], 'synauta'),
   accept: row('Accept work that its reviewers approved', [M, A, A], 'synauta'),
   share: row('Add accepted work to a shared version that is not final, such as an integration branch or a shared draft', [M, A, A], 'told', {note: 'Synauta decides when it starts.'}),
-  change_plan: row('Change the plan without changing the goal', [M, A, A], 'synauta', {automatic: 'Automatic after review', note: 'Nobody reviews an item’s plan or a split yet, so these wait for you.'}),
+  change_plan: row('Change the plan without changing the goal', [M, A, A], 'synauta', {automatic: 'Automatic after review', note: 'Nobody reviews a split yet, so it waits for you.'}),
   architecture: row('Architecture and important data structures', [M, M, A], 'told', {automatic: 'Automatic after review, and tell me'}),
   dependency: row('Add a free dependency or external service', [M, M, A], 'told'),
   spend: row('Spend money or exceed the plan’s total', [M, M, M], 'told', {note: 'Synauta enforces the plan’s total.'}),
@@ -70,6 +70,8 @@ export type ExceptionView = z.infer<typeof ExceptionView>;
 
 /** Exact targets, as one text with their kind in front. */
 export const planTarget = (id: string) => `plan:${id}`;
+/** Only the plans that makers write for the items of one work plan: no step of an agent. */
+export const approachTarget = (id: string) => `approach:${id}`;
 export const repositoryTarget = (repository: string, branch: string) => `repository:${repository}:${branch}`;
 export const destinationTarget = (name: string) => `destination:${name}`;
 export const exceptionTarget = ({row: key, target, version}: z.infer<typeof ExceptionCreate>) =>

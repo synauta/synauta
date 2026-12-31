@@ -23,10 +23,10 @@ INSERT INTO "authorization_exceptions" ("room_id","row","target","allowed_by")
 	SELECT r."id", 'own_work', 'git:' || a || ':' || (g->>'repository') || ':' || (g->>'base'), 'Upgrade from standing approvals'
 	FROM "rooms" r, jsonb_array_elements(r."standing_grants") g, jsonb_array_elements_text(g->'actions') a
 	WHERE r."delegation"->>'enabled' = 'true' AND a <> 'integrate';--> statement-breakpoint
--- Plans that asked only at milestones accept reviewed work without the owner. Single items and later plans in the room do not.
+-- Plans that asked only at milestones accept reviewed work, and a maker's plan for its item, without the owner. Single items and later plans in the room do not.
 INSERT INTO "authorization_exceptions" ("room_id","row","target","allowed_by")
-	SELECT p."room_id", v."row", 'plan:' || p."id", 'Upgrade from the plan’s setting'
-	FROM "work_plans" p JOIN "rooms" r ON r."id" = p."room_id", (VALUES ('accept'), ('share')) v("row")
+	SELECT p."room_id", v."row", v."kind" || p."id", 'Upgrade from the plan’s setting'
+	FROM "work_plans" p JOIN "rooms" r ON r."id" = p."room_id", (VALUES ('accept','plan:'), ('share','plan:'), ('own_work','approach:')) v("row","kind")
 	WHERE r."delegation"->>'enabled' IS DISTINCT FROM 'true' AND p."state" NOT IN ('completed','stopped')
 		AND NOT EXISTS (SELECT 1 FROM "work_plans" o WHERE o."room_id" = p."room_id" AND o."state" NOT IN ('completed','stopped') AND o."autonomy" <> 'milestones');--> statement-breakpoint
 UPDATE "rooms" r SET "authorization_level" = 'careful', "authorization_rows" = '{"own_work":"ask","delete":"ask"}'::jsonb

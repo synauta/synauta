@@ -24,12 +24,13 @@ const git: Record<string, string> = {createBranch: 'Create the item’s review b
 function targetText(target: string, plan: string | null) {
   const [kind, ...parts] = target.split(':'), last = parts.at(-1);
   if (kind === 'plan') return plan ?? 'A plan of this room';
+  if (kind === 'approach') return `Start on the maker’s plan for an item of ${plan ?? 'a plan of this room'}`;
   if (kind === 'repository') return `${parts.slice(0, -1).join(':')} → ${last}`;
   if (kind === 'git') return `${git[parts[0]!] ?? parts[0]}: ${parts.slice(1, -1).join(':')} → ${last}`;
   return `${parts.join(':')}${kind === 'test' ? ' (test environment, not a release)' : ''}`;
 }
 export async function exceptions(db: Pool | PoolClient, roomId: string): Promise<ExceptionView[]> {
-  const rows = (await db.query<Row>(`SELECT e.*,r.code||'-'||p.ref||' '||p.title AS plan FROM authorization_exceptions e JOIN rooms r ON r.id=e.room_id LEFT JOIN work_plans p ON 'plan:'||p.id=e.target
+  const rows = (await db.query<Row>(`SELECT e.*,r.code||'-'||p.ref||' '||p.title AS plan FROM authorization_exceptions e JOIN rooms r ON r.id=e.room_id LEFT JOIN work_plans p ON e.target IN ('plan:'||p.id,'approach:'||p.id)
     WHERE e.room_id=$1 AND e.withdrawn_at IS NULL ORDER BY e.created_at,e.id`, [roomId])).rows;
   return rows.map(e => ExceptionView.parse({id: e.id, row: e.row, target: targetText(String(e.target), e.plan as string | null), version: e.version, itemId: e.work_item_id, allowedBy: e.allowed_by, createdAt: (e.created_at as Date).toISOString()}));
 }
