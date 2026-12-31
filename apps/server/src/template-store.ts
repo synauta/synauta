@@ -10,9 +10,9 @@ type Content = z.infer<typeof TemplateContent>;
 type Scope = z.infer<typeof TemplateScope>;
 type Template = z.infer<typeof TemplateView>;
 const visible = "(t.scope='site' OR (t.scope='mine' AND t.owner_id=$1))";
-const select = `SELECT t.id,t.scope,t.archived,v.version,v.name,v.description,v.rules,v.created_at AS "createdAt"
+const select = `SELECT t.id,t.scope,t.archived,v.version,v.name,v.description,v.rules,v.suggested_authorization AS "suggestedAuthorization",v.created_at AS "createdAt"
   FROM room_templates t JOIN room_template_versions v ON v.template_id=t.id`;
-const view = (row: Omit<Template,'createdAt'> & {createdAt:Date}): Template => ({...row,createdAt:row.createdAt.toISOString()});
+const view = (row: Omit<Template,'createdAt'> & {createdAt:Date}): Template => ({...row,suggestedAuthorization:row.suggestedAuthorization ?? undefined,createdAt:row.createdAt.toISOString()});
 const stale = () => new DomainError('template_changed',409);
 
 // One replacement hunk. Compare against the actual room text, including local edits.
@@ -57,8 +57,8 @@ export class TemplateStore {
   }
 
   private async append(client: PoolClient, id: string, version: number, content: Content) {
-    await client.query('INSERT INTO room_template_versions(template_id,version,name,description,rules) VALUES ($1,$2,$3,$4,$5)',
-      [id,version,content.name,content.description,content.rules]);
+    await client.query('INSERT INTO room_template_versions(template_id,version,name,description,rules,suggested_authorization) VALUES ($1,$2,$3,$4,$5,$6)',
+      [id,version,content.name,content.description,content.rules,content.suggestedAuthorization]);
     return this.get(id,client);
   }
 

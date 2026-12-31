@@ -613,6 +613,7 @@ export const roomTemplates = pgTable('room_templates', {
 
 export const roomTemplateVersions = pgTable('room_template_versions', {
   templateId: text('template_id').notNull().references(() => roomTemplates.id),
+  suggestedAuthorization: jsonb('suggested_authorization'),
   version: integer('version').notNull(),
   name: text('name').notNull(),
   description: text('description').notNull(),
