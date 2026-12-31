@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.5 — 2026-12-30
+
+Upgrade the server first, then the connectors. 0.4.x connectors keep working
+with this server without a new approval. Entries marked *(0.4.5 CLI)* or
+*(0.4.5 connectors)* need the new version on that computer, and so do Grok
+Build and using Synauta's own room tools without a question. The database
+changes add tables and columns and give existing rooms, plans and work items
+their codes; no data is removed.
 
 ### Work items
 
@@ -160,6 +167,25 @@
 
 - A card shows only the checks that need attention, each once. Passing checks are one
   sentence, and the full list with earlier results is folded.
+
+### Known limits
+
+- Agents still ask for each command and file change that their program does not
+  allow by itself, and the card does not yet say in plain words what a command
+  is for or what it risks.
+- Continuing a room's work elsewhere from its Contitext project was tested again
+  only with a stand-in after a failure with a real project was fixed. Long
+  handoffs can be cut in the middle of a sentence.
+- Asking again after a program stopped waiting was tested with simulated
+  programs only.
+- Grok Build does not say where a tool server comes from. Another server named
+  exactly `synauta_room` cannot be told apart from Synauta's own.
+- On a phone, result files and waived checks are hard to find, and a sign-in
+  page opens in a new tab that you close yourself.
+- 0.4.4 starts on the upgraded database, but without the features above. Let
+  running turns finish before you go back.
+
+See the [acceptance record](docs/verification/v0.4.5-acceptance.md).
 
 ## 0.4.4 — 2026-12-25
 
