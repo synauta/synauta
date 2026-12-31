@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {useState} from 'react';
-import type {WorkPlan} from '@synauta/contracts';
+import {useEffect, useState} from 'react';
+import {PROJECT_CODE_WARNING, ProjectCommand, type Room, type WorkPlan} from '@synauta/contracts';
 import {api, errorText} from './api.js';
 import {navigate} from './work-navigation.js';
 import {Code} from './work-code.js';
@@ -28,11 +28,39 @@ export function GoalPage({plan}: {plan: WorkPlan}) {
     {milestones.length > 0 && <><h4>What you can try along the way</h4>
       <ul>{milestones.map(i => <li key={i.id}><Code code={i.code}/>{i.milestone} · {i.waitForMe ? 'Wait for me' : 'Work continues'}</li>)}</ul></>}
     <dl>{sections.map(([field, label]) => <div key={field}><dt><strong>{label}</strong></dt>
-      <dd>{page[field].length ? page[field].map((entry, i) => <div key={i}>{field === 'commands' ? <code>{entry}</code> : entry}</div>) : 'None'}</dd></div>)}</dl>
+      <dd>{field === 'commands' && page.commands.length ? <ExpectedCommands roomId={plan.roomId} commands={page.commands}/>
+        : page[field].length ? page[field].map((entry, i) => <div key={i}>{entry}</div>) : 'None'}</dd></div>)}</dl>
     <p><strong>Expected time and cost</strong><br/>{page.time} · {page.cost}</p>
     <p><strong>Total budget</strong><br/>{Number((limits.seconds / 3600).toFixed(2))} execution hours · {limits.costUsd == null ? 'No metered cost limit' : `USD ${limits.costUsd} for metered agents`}</p>
-    {!plan.confirmed && <p className="muted">Confirming starts work. It does not grant the authorizations above.</p>}
+    {!plan.confirmed && <p className="muted">Confirming starts work. It does not grant the authorizations above and allows none of the commands.</p>}
   </section>;
+}
+
+/** The plan's expected commands. Each is allowed only by its own choice; confirming the goal allows none of them. */
+function ExpectedCommands({roomId, commands}: {roomId: string; commands: readonly string[]}) {
+  const [room, setRoom] = useState<Room | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  useEffect(() => { void api<Room>(`/v1/rooms/${roomId}`).then(setRoom, e => setError(errorText(e))); }, [roomId]);
+  const allow = (target: string) => { setBusy(true); setError('');
+    void api<Room>(`/v1/rooms/${roomId}/authorization-exceptions`, 'POST', {row: 'own_work', binding: room!.repositoryBindingId, target})
+      .then(setRoom, e => setError(errorText(e))).finally(() => setBusy(false)); };
+  return <>
+    <ExpectedCommandList room={room} commands={commands} busy={busy} allow={allow}/>
+    {error && <p role="alert" className="error">{error}</p>}
+  </>;
+}
+export function ExpectedCommandList({room, commands, busy, allow}: {room: Room | null; commands: readonly string[]; busy: boolean; allow: (command: string) => void}) {
+  return <>
+    <ul className="expected-commands">{commands.map((command, i) => {
+      const exact = ProjectCommand.safeParse(command).success;
+      const allowed = room?.exceptions.some(e => e.row === 'own_work' && !e.itemId && e.target === `Repository command · ${command}`);
+      return <li key={i}><code>{command}</code>{' '}
+        {!room ? null : !exact ? <small className="muted">Synauta cannot allow this command by rule, so it asks each time.</small>
+          : !room.repositoryBindingId ? <small className="muted">Asks each time: this room has no repository.</small>
+          : allowed ? <small>Allowed in this room. You can withdraw it in Room settings.</small>
+          : <button type="button" disabled={busy} aria-label={`Allow ${command} in this room`} onClick={() => allow(command)}>Allow in this room</button>}</li>;
+    })}</ul>
+    <p className="small-note">{PROJECT_CODE_WARNING} Each command is allowed only when you choose it here or on its permission card.</p>
+  </>;
 }
 
 export function PlanQuestions({plan}: {plan: WorkPlan}) {

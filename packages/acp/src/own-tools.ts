@@ -47,9 +47,9 @@ export function allowOwnTool(agent: AgentConfig, params: RequestPermissionReques
 }
 
 export const STEP_SUPPORT = {
-  claude: 'Claude Code can allow Read, Edit and Write in the item copy. Bash asks because its directory can change.',
+  claude: 'Claude Code can allow Read, Edit and Write in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other Bash commands ask because the folder can change.',
   codex: 'Codex can allow single-file edits with a matching diff and exact repository commands in the item copy. Extra permissions and network requests ask.',
-  hermes: 'Hermes can allow write_file and single-file replacements in the item copy. Commands ask because the working folder is missing.',
+  hermes: 'Hermes can allow write_file and single-file replacements in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other commands ask because the working folder is missing.',
   grok: 'Grok Build asks. No verified file or command request format.',
   custom: 'Custom programs ask. Their request format is unknown.',
 };
@@ -103,15 +103,21 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy,
 
   if (!copy || !await current(copy).catch(()=>false) || call.rawOutput!=null ||
       Object.keys(params._meta ?? {}).some(k=>k!=='permission_prompt')) return facts;
-  const proof = {binding:copy.binding,item:copy.item};
+  const proof = {binding:copy.binding,item:copy.item}, claude = record(call._meta?.claudeCode);
+  const tool = call.name ?? claude.toolName;
+  // Claude Code and Hermes send no folder, and their shells keep a changed one. So a repository command counts only
+  // in the exact form "cd COPY && COMMAND", in the request shape that the program itself sends.
+  const folder = `cd ${copy.root} && `, allowed = command.startsWith(folder) ? command.slice(folder.length) : '';
+  if ((source==='claude' && tool==='Bash' && !claude.mcpServer || source==='hermes') && call.kind==='execute' &&
+      /^\/[\w./-]+$/.test(copy.root) && ProjectCommand.safeParse(allowed).success && start===undefined && !call.locations?.length &&
+      Object.keys(input).every(k=>k==='command'||k==='description') && (call.content ?? []).every(c=>c.type==='content'&&c.content.type==='text'))
+    return {...facts,kind:'command',target:allowed,proof:{...proof,rule:'command'}};
   if (source==='codex' && call.kind==='execute' && input.cwd===copy.root && (start===undefined || start===command) && ProjectCommand.safeParse(command).success &&
       !call.content?.length && !call.locations?.length && !call._meta && Object.keys(input).every(k=>k==='command'||k==='cwd'))
     return {...facts,kind:'command',target:command,proof:{...proof,rule:'command'}};
   if (source==='codex' && start==='delete') return {...facts,kind:'delete',reversible:false};
   if (command || !path || (kind!=='read' && kind!=='edit') || call.locations?.some(l=>l.path!==path) ||
       call.content?.some(c=>c.type!=='diff'||c.path!==path||c._meta?.kind==='delete')) return facts;
-  const claude = record(call._meta?.claudeCode);
-  const tool = call.name ?? claude.toolName;
   const single = source==='claude' && !claude.mcpServer && input.file_path===path &&
       (kind==='read' ? tool==='Read' : tool==='Edit'||tool==='Write') &&
       Object.keys(input).every(k=>['file_path','content','old_string','new_string','replace_all','offset','limit','pages'].includes(k)) ||
