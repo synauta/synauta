@@ -5,9 +5,9 @@ import { planRequest, planSummary, seatId } from '../src/plan.js';
 const seats = [{id: 'p1', handle: 'organiser', enabled: true}, {id: 'p2', handle: 'checker', enabled: true}, {id: 'p3', handle: 'away', enabled: false}];
 
 it('builds a planning request from a goal file, titled by its first line', () => {
-  expect(planRequest('# Clean-up day\n\nA clean park by spring.\n', seatId(seats, '@organiser'))).toEqual({title: 'Clean-up day', goal: '# Clean-up day\n\nA clean park by spring.', planner: {participantId: 'p1'}});
-  expect(planRequest('A clean park.', 'p1', 'Spring').title).toBe('Spring');
-  expect(() => planRequest('  ', 'p1')).toThrow('empty');
+  expect(planRequest('# Clean-up day\n\nA clean park by spring.\n', seatId(seats, '@organiser'), 'p2')).toEqual({title: 'Clean-up day', goal: '# Clean-up day\n\nA clean park by spring.', planner: {participantId: 'p1', reviewerId: 'p2'}});
+  expect(planRequest('A clean park.', 'p1', 'p2', 'Spring').title).toBe('Spring');
+  expect(() => planRequest('  ', 'p1', 'p2')).toThrow('empty');
   expect(() => seatId(seats, 'away')).toThrow('No enabled participant @away');
 });
 

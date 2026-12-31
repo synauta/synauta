@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Fixed codes of rooms, plans and work items.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -40,7 +41,7 @@ const said = async (roomId: string) => (await pool.query<{body: string}>('SELECT
 it('names a plan, its items and other work by codes that a change of order, a rerun or an edit leaves alone', async () => {
   const {room, a, organiser, checker} = await setup(), plans = store.work.plans, item = (title: string) => spec(organiser.id, checker.id, title);
   expect(room.code).toBe('NEI');
-  const plan = await plans.create(room.id, {title: 'Clean-up day', items: [item('Book the park'), item('Recruit volunteers'), item('Print posters')]});
+  const plan = await legacyPlan(plans, room.id, {title: 'Clean-up day', items: [item('Book the park'), item('Recruit volunteers'), item('Print posters')]});
   expect([plan.code, ...plan.items.map(i => i.code)]).toEqual(['NEI-P1', 'NEI-1', 'NEI-2', 'NEI-3']);
   // Work outside the plan takes the next number, and a removed number is not given again.
   expect((await store.work.create(room.id, item('Thank the sponsor'))).code).toBe('NEI-4');
@@ -79,7 +80,7 @@ it('counts the questions of an item, and tells the agents and the room the same 
 
 it('keeps former room codes working, and never gives a code to two rooms', async () => {
   const {room} = await setup({code: 'PARK'}), other = await store.createRoom({title: 'Other', mode: 'collaborative', limits: {}});
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: []});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: []});
   expect(plan.code).toBe('PARK-P1');
   expect((await store.updateRoom(room.id, {code: 'DAY'})).code).toBe('DAY');
   for (const code of ['PARK-P1', 'day-p1']) expect(await store.findCode(code)).toMatchObject({kind: 'plan', code: 'DAY-P1', planId: plan.id});

@@ -9,7 +9,7 @@ it('derives one of the four outcomes from the state and what the item waits for'
   expect(itemOutcome('failed', null)).toBe('ended_unmet');
   expect(itemOutcome('waiting_for_you', {kind: 'limit'})).toBe('ended_unmet');
   expect(itemOutcome('waiting_for_you', {kind: 'blocked'})).toBe('blocked');
-  for (const kind of ['question', 'approve_plan', 'turn_failed', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split']) expect(itemOutcome('waiting_for_you', {kind})).toBe('needs_you');
+  for (const kind of ['question', 'approve_plan', 'turn_failed', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split']) expect(itemOutcome('waiting_for_you', {kind})).toBe('needs_you');
   expect(itemOutcome('ready_for_you', {kind: 'ready'})).toBe('needs_you');
   for (const state of ['queued', 'working', 'waiting_for_agent', 'finishing']) expect(itemOutcome(state, null)).toBeNull();
 });

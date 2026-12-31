@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // C1: what a room's authorization table lets happen without the owner, its named exceptions, and what always waits.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -34,7 +35,7 @@ async function start(authorization: RoomAuthorization, extra: object = {}, {feat
     seats.push({model, id: (await store.addParticipant(room.id, {modelId: model.id, handle, displayName: handle, position: n})).id});
   }
   const spec = (more: object = {}) => WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: seats[0]!.id, reviewerIds: [seats[1]!.id], ...more});
-  const plan = await store.work.plans.create(room.id, {title: 'Fair', ...limits ? {limits} : {}, items: [spec(extra)]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Fair', ...limits ? {limits} : {}, items: [spec(extra)]});
   if (milestone) await store.work.plans.updateItem(plan.id, plan.items[0]!.id, {milestone});
   const id = (await store.work.plans.start(plan.id, [plan.items[0]!.id])).items[0]!.workItemId!;
   const claim = (n: number) => async () => (await runners.claim(seats[n]!.model.executionTarget.slice(7), randomUUID())).work!;
