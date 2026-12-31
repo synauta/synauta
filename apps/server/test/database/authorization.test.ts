@@ -4,7 +4,8 @@ import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, FinishTarget, WorkItemCreate, type Feature, type RemoteWork, type RoomAuthorization, type TurnResultInput } from '@synauta/contracts';
+import {StepApprovals} from '../../src/step-approvals.js';
+import { type StepFacts, CompletePost, EventPost, FinishTarget, WorkItemCreate, type Feature, type RemoteWork, type RoomAuthorization, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { RoomStore } from '../../src/store.js';
 import { ASKS, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
@@ -26,11 +27,13 @@ const MERGE = {finishInstruction: 'Merge the accepted branch into next and repor
 const RELEASE = {finishInstruction: 'Release 1.2.0 to example.com.'};
 
 async function start(authorization: RoomAuthorization, extra: object = {}, {features = CURRENT, limits, milestone}: {features?: Feature[]; limits?: object; milestone?: string} = {}) {
-  const room = await store.createRoom({title: 'Fair website', mode: 'collaborative', limits: {}, authorization});
+  const binding = features.includes('step-rules') ? await store.admission.createBinding('Fair project') : undefined;
+  const room = await store.createRoom({title: 'Fair website', ...binding ? {repositoryBindingId:binding.id} : {}, mode: 'collaborative', limits: {}, authorization});
   const seats: {model: Awaited<ReturnType<ProtocolRoomStore['createModel']>>; id: string}[] = [];
   for (const [n, handle] of ['builder', 'checker'].entries()) {
     const model = await store.createModel({name: handle, providerRef: 'mock', model: String(n)});
-    await runners.register(model.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features, instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: []});
+    await runners.register(model.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features, instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: binding ? [binding] : [],
+      ...binding ? {capacity:{connector:2, mappingRevision:randomUUID(),agents:[{id:model.id,maximum:1,verified:1,repositoryBindingIds:[binding.id]}]}} : {}});
     seats.push({model, id: (await store.addParticipant(room.id, {modelId: model.id, handle, displayName: handle, position: n})).id});
   }
   const spec = (more: object = {}) => WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: seats[0]!.id, reviewerIds: [seats[1]!.id], ...more});
@@ -317,4 +320,131 @@ it('hides sensitive plan check names in history just like room policy changes', 
   await store.work.plans.update(plan.id, {checksNotRequired: ['Preview', 'token=examplevalue']});
   const message = (await store.history(room.id)).messages.at(-1)!.body;
   expect(message).toContain('Preview'); expect(message).toContain('[redacted]'); expect(message).not.toContain('examplevalue');
+});
+
+async function steps() {
+  const s = await start(BALANCED,{}, {features:[...CURRENT,'step-approvals','step-rules','concurrent-execution']});
+  const w = await s.make(), a = new StepApprovals(runners), runner = w.instance.executionTarget.slice(7);
+  const scope = {item:s.id,binding:w.repositoryBindingId!};
+  const file: StepFacts = {kind:'edit',target:'private-name.txt',agentReason:'private reason',reversible:null,proof:{...scope,rule:'file'}};
+  const options = [{optionId:'once',kind:'allow_once' as const,name:'Approve'},{optionId:'deny',kind:'reject_once' as const,name:'No'}];
+  const ask = (facts: StepFacts=file) => ({fencingToken:w.lease.fencingToken,requestKey:randomUUID(),title:'private title',detail:'private input',options,facts});
+  const post = (input: ReturnType<typeof ask>, use?:string) => a.request(runner,w.lease.runId,{...input,...use?{use}:{}});
+  const poll = (id:string) => a.state(runner,w.lease.runId,id,w.lease.fencingToken);
+  const change = (rows:RoomAuthorization['rows'])=>store.updateRoom(s.room.id,{authorization:{level:'balanced',rows}});
+  return {s,w,a,scope,ask,post,poll,change};
+}
+it('allows once on consumption, records only the rule and kind, and rejects swapped requests and replays', async()=>{
+  const {s,a,ask,post,scope}=await steps();
+  for(const kind of ['read','edit','command'] as const) {
+    const q=ask({...ask().facts,kind,...kind==='command'?{target:'pwd',proof:{...scope,rule:'offline'}}:{}});
+    const check=await post(q);
+    expect(check.recheck).toBeTruthy();
+    expect(await a.pending()).toEqual([]);
+    await expect(post({...q,detail:'changed'},check.recheck)).rejects.toThrow('step_request_changed');
+    expect(await post(q,check.recheck)).toMatchObject({status:'selected',optionId:'once'});
+    expect((await post(q,check.recheck)).status).toBe('cancelled');
+    expect((await post(q)).status).toBe('cancelled');
+  }
+  const events=(await store.work.get(s.id)).events.filter(e=>e.detail.what==='step');
+  expect(events.map(e=>e.detail.rule)).toEqual(['file','file','offline']);
+  expect(JSON.stringify(events)).not.toMatch(/private|pwd/);
+  expect(events.every(e=>e.type==='automatic' && e.detail.row==='own_work')).toBe(true);
+});
+it('matches an active command by binding, item, complete command and manifest, and rechecks withdrawal',async()=>{
+  const {s,ask,post,scope,change}=await steps();
+  const manifest='a'.repeat(64), target='pnpm test';
+  const command:StepFacts={...ask().facts,kind:'command',target,proof:{...scope,rule:'command',manifest}};
+  expect((await post(ask(command))).status).toBe('pending');
+  const grant=async(item:string|null)=>store.changeException(s.room.id,{add:{row:'own_work',binding:scope.binding,target,manifest,...item ? {itemId:item} : {}}});
+  await grant(s.id);
+  for(const facts of [{...command,target:'pnpm test --changed'},{...command,target:'pnpm test && other'},
+    ...[{manifest:'b'.repeat(64)},{binding:randomUUID()}].map(m=>({...command,proof:{...command.proof!,...m}}))]){
+    expect((await post(ask(facts))).recheck).toBeUndefined();
+  }
+  const q=ask(command), check=await post(q);
+  expect(check.recheck).toBeTruthy();
+  await store.changeException(s.room.id,{withdraw:(await store.getRoom(s.room.id)).exceptions.find(e=>e.itemId===s.id)!.id});
+  expect(await post(q,check.recheck)).toMatchObject({status:'pending',optionId:null});
+  expect((await post(ask(command))).recheck).toBeUndefined();
+  await grant(null);
+  const allowed=ask(command);
+  expect((await post(allowed,(await post(allowed)).recheck)).optionId).toBe('once');
+  await change({own_work:'ask'});
+  expect((await post(ask(command))).recheck).toBeUndefined();
+});
+it('applies the current row at use, preserves manual questions and returns reasons for refusals',async()=>{
+  const {a,ask,post,poll,change}=await steps();
+  const q=ask(), first=await post(q);
+  await change({own_work:'ask'});
+  const pending=await post(q,first.recheck);
+  expect(await a.pending()).toMatchObject([{id:pending.id,row:'own_work',facts:q.facts,options:q.options}]);
+  await a.decide(pending.id,'once');
+  await change({own_work:'never'});
+  expect(await poll(pending.id)).toMatchObject({status:'cancelled',refusal:expect.stringContaining('Not allowed')});
+  expect((await post(ask())).refusal).toBeTruthy();
+  await change({own_work:'ask'});
+  expect((await poll(pending.id)).optionId).toBeNull();
+  const manual=await post(ask());
+  await a.decide(manual.id,'once');
+  expect((await poll(manual.id)).optionId).toBe('once');
+  expect((await poll(manual.id)).optionId).toBeNull();
+});
+it('does not elevate missing, ambiguous or longer-lived choices, stale leases, stopped turns or unrelated items',async()=>{
+  const {w,ask,post}=await steps();
+  const q=ask();
+  for(const options of [[{...q.options[0]!,kind:'allow_always' as const}],[...q.options,q.options[0]!],[...q.options,{...q.options[0]!,optionId:'two'}]])
+    expect((await post({...ask(),options} as ReturnType<typeof ask>)).recheck).toBeUndefined();
+  await expect(post({...q,fencingToken:999})).rejects.toThrow('stale_lease');
+  expect((await post(ask({...q.facts,proof:{...q.facts.proof!,item:randomUUID()}}))).optionId).toBeNull();
+  const before=await post(q);
+  expect(before.recheck).toBeTruthy();
+  await pool.query('UPDATE runs SET cancel_requested=true WHERE id=$1',[w.lease.runId]);
+  await expect(post(q,before.recheck)).rejects.toThrow('stale_lease');
+});
+it('keeps important actions on their own rows, and does not infer release or shared-branch checks from text',async()=>{
+  const {s,scope,ask,post,a,change}=await steps();
+  const proof={...scope,rule:'target' as const};
+  const q=(kind:StepFacts['kind'],target='example')=>ask({kind,target,agentReason:null,reversible:null,proof});
+  for(const [kind,row] of [['push','share'],['release','release'],['send','publish'],['spend','spend'],['delete','delete'],
+    ['permissions','delete'],['install','dependency'],['unknown',null]] as const){
+    await change({});
+    const asked=await post(q(kind));
+    expect(asked.recheck).toBeUndefined();
+    expect(await a.pending()).toMatchObject([{id:asked.id,row,facts:{kind,agentReason:null}}]);
+    if(row && row!=='share'){
+      await change({[row]:'never'});
+      expect((await post(q(kind))).refusal).toContain('Not allowed');
+    }
+  }
+  await change({share:'ask'});
+  await store.changeException(s.room.id,{add:{row:'release',target:'example',version:'1.0'}});
+  await store.changeException(s.room.id,{add:{row:'share',target:'example'}});
+  for(const [kind,target] of [['release','example'],['release','other'],['push','next'],['push','main']] as const)
+    expect((await post(q(kind,target))).recheck).toBeUndefined();
+  await store.changeException(s.room.id,{add:{row:'dependency',target:'example'}});
+  expect((await post(q('install','other'))).recheck).toBeUndefined();
+  const allowed=q('install');
+  expect((await post(allowed,(await post(allowed)).recheck)).optionId).toBe('once');
+  await change({dependency:'never'});
+  expect((await post(q('install'))).refusal).toBeTruthy();
+});
+it('refuses a repository command allowance for another binding or an arbitrary shell string',async()=>{
+  const {s,scope}=await steps();
+  const add={row:'own_work',target:'npm test',manifest:'a'.repeat(64),binding:scope.binding};
+  for(const patch of [{binding:randomUUID()},{target:'npm test && other'},{itemId:randomUUID()},{target:'npm test --other'},{manifest:''}])
+    await expect(store.changeException(s.room.id,{add:{...add,...patch}})).rejects.toThrow();
+});
+
+it('checks a changed row at consumption and refuses a step after its item goes on',async()=>{
+  const {s,ask,post,change}=await steps();
+  const q=ask(), first=await post(q);
+  expect(first.recheck).toBeTruthy();
+  await change({own_work:'never'});
+  expect((await post(q,first.recheck)).refusal).toContain('Not allowed');
+  await change({});
+  const other=ask(), second=await post(other);
+  await pool.query("UPDATE work_turns SET state='done' WHERE work_item_id=$1",[s.id]);
+  expect(await post(other,second.recheck)).toMatchObject({status:'cancelled',optionId:null});
+  expect((await store.work.get(s.id)).events.some(e=>e.detail.what==='step')).toBe(false);
 });

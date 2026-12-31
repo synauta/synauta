@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {link,rename,symlink,mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -659,4 +660,50 @@ it('removes private sign-in values before sending an approval to the owner', asy
     async question=>{sent.push(question);return {status:'selected',optionId:'yes'};});
   expect(JSON.stringify(sent)).not.toMatch(/private-marker|ZXCV-5678/);
   expect(sent).toContainEqual(expect.objectContaining({title:expect.stringContaining('submit_turn_result'), detail:expect.stringContaining('Example')}));
+});
+
+it('uses a separate launch and session copy, and the program stops link swaps even after the last connector check',async()=>{
+  await executor.close();
+  const source=join(root,'source'), sentinel=join(root,'note.txt');
+  await mkdir(source);await mkdir(join(source,'folder'));await writeFile(sentinel,'outside');
+  for(const name of ['note.txt','folder/note.txt','link.txt','hard.txt'])await writeFile(join(source,name),'before');
+  await writeFile(join(source,'package.json'),'{"scripts":{"test":"node --version"}}');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:source});
+  git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
+  const binding=randomUUID();
+  config.agents[0]!.args.push('--bound-steps');
+  config.agents[0]!.repositoryBindings=[{id:binding,name:'Example',cwd:source}];
+  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  expect(executor.reports()[0]?.stepPermissions).toContain('protected item files');
+  const w=work('fixture:bound');
+  w.repositoryBindingId=binding;
+  w.features=['task-handoff','dispatch','step-approvals','step-rules'];
+  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review'],brief:'Check the copy',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  const rules:string[]=[];
+  await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    const cwd=String((await events()).find(e=>e.type==='session')!.cwd);
+    expect(cwd).not.toBe(source);
+    expect(q.facts?.proof?.binding).toBe(binding);
+    expect(await q.recheck!()).toBe(true);
+    rules.push(q.facts!.proof!.rule);
+    if(q.facts?.target==='link.txt'){
+      await rename(join(cwd,'link.txt'),join(cwd,'moved'));
+      await symlink(sentinel,join(cwd,'link.txt'));
+    }
+    if(q.facts?.target==='folder/note.txt'){
+      await rename(join(cwd,'folder'),join(cwd,'moved-folder'));
+      await symlink(root,join(cwd,'folder'));
+    }
+    if(q.facts?.target==='hard.txt')await link(join(cwd,'hard.txt'),join(root,'late'));
+    return {status:'selected',optionId:'once'};
+  });
+  const result=(await events()).find(e=>e.type==='effects')!;
+  expect(result.effects).toEqual(['before','note.txt',true,true]);
+  expect(rules).toEqual(['file','file','file','file','file','file','offline','command']);
+  expect(await readFile(join(String(result.cwd),'note.txt'),'utf8')).toBe('edited');
+  expect(await readFile(join(String(result.cwd),'created.txt'),'utf8')).toBe('created');
+  expect(await readFile(join(source,'note.txt'),'utf8')).toBe('before');
+  expect(await readFile(sentinel,'utf8')).toBe('outside');
+  expect(await readFile(join(root,'late'),'utf8')).toBe('before');
 });
