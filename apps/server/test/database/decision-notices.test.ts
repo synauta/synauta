@@ -10,18 +10,18 @@ import { applyMigrations } from '../../src/database.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { StepApprovals } from '../../src/step-approvals.js';
 import { NotificationStore, NOTICE_WAIT_SECONDS } from '../../src/notification-store.js';
-import { notificationLink, type NotificationAdapter, type NotificationPayload } from '../../src/notification-adapters.js';
+import { NotificationError, notificationLink, type NotificationAdapter, type NotificationPayload } from '../../src/notification-adapters.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool = new pg.Pool({connectionString: url, max: 10});
-let store: ProtocolRoomStore, runners: RunnerStore, steps: StepApprovals, notices: NotificationStore, sent: NotificationPayload[], hooked: NotificationPayload[];
+let store: ProtocolRoomStore, runners: RunnerStore, steps: StepApprovals, notices: NotificationStore, sent: NotificationPayload[], hooked: NotificationPayload[], ids: string[], refuse: boolean;
 beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
 beforeEach(async () => {
   const owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Decision notices',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
-  store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store); steps = new StepApprovals(runners); sent = []; hooked = [];
-  const adapters: NotificationAdapter[] = [{channel: 'email', targetKey: 'owner-mail', label: 'owner@example.invalid', async send(_id, payload) { sent.push(payload); }},
+  store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store); steps = new StepApprovals(runners); sent = []; hooked = []; ids = []; refuse = false;
+  const adapters: NotificationAdapter[] = [{channel: 'email', targetKey: 'owner-mail', label: 'owner@example.invalid', async send(id, payload) { ids.push(id); if (refuse) throw new NotificationError('delivery_rate_limited'); sent.push(payload); }},
     {channel: 'webhook', targetKey: 'owner-hook', label: 'https://example.com', async send(_id, payload) { hooked.push(payload); }}];
   notices = new NotificationStore(store, () => adapters);
   await notices.configure({email: true, webhook: false}, {email: 'owner-mail', webhook: null});
@@ -132,11 +132,32 @@ it('leaves out decisions answered after they were queued, and cancels a message 
   await s.end(await s.claim(), question); await s.end(await s.claim(), question);
   await notices.decisions(later());
   const answer = async (id: string) => store.work.decide(id, 'answer', 'Keep it local.', [], undefined, (await store.work.get(id)).item.decision!.decisionId);
-  await answer(one.id); await notices.deliverOne();
+  await answer(one.id); await notices.deliverOne(); await notices.deliverOne();
   expect(sent).toHaveLength(1); expect(sent[0]!.subject).toBe('Synauta: decide · LR-2 Plan the launch'); expect(only(sent[0]!).path).toBe(`#room=${s.room.id}&item=${two.id}`);
   const t = await setup('Closed room'), three = await t.item(); await t.end(await t.claim(), question);
   await notices.decisions(later()); await answer(three.id); await notices.deliverOne();
   expect(sent).toHaveLength(1); expect((await notices.list()).items[0]).toMatchObject({status: 'cancelled', lastError: 'decision_closed'});
+});
+
+it('retires a refused message whose decision was answered before the retry, and sends the open one under a new id', async () => {
+  const s = await setup('Retry room'), one = await s.item(), two = await s.item({title: 'Plan the launch'});
+  await s.end(await s.claim(), question); await s.end(await s.claim(), question);
+  await notices.decisions(later()); refuse = true; await notices.deliverOne(); refuse = false;
+  expect(sent).toHaveLength(0); expect((await notices.list()).items[0]).toMatchObject({status: 'pending', lastError: 'delivery_rate_limited'});
+  await store.work.decide(one.id, 'answer', 'Keep it local.', [], undefined, (await store.work.get(one.id)).item.decision!.decisionId);
+  await pool.query("UPDATE notification_deliveries SET next_attempt_at=now() WHERE owner_id=$1", [store.ownerId]);
+  await notices.deliverOne(); await notices.deliverOne(); await notices.decisions(later()); await notices.deliverOne();
+  expect(sent).toHaveLength(1); expect(only(sent[0]!).path).toBe(`#room=${s.room.id}&item=${two.id}`);
+  expect(ids).toHaveLength(2); expect(ids[1]).not.toBe(ids[0]);
+  expect((await notices.list()).items.map(i => [i.status, i.lastError])).toEqual([['sent', null], ['cancelled', 'decision_closed']]);
+});
+
+it('retries an unchanged message under the same id', async () => {
+  const s = await setup('Same room'); await s.item(); await s.end(await s.claim(), question);
+  await notices.decisions(later()); refuse = true; await notices.deliverOne(); refuse = false;
+  await pool.query("UPDATE notification_deliveries SET next_attempt_at=now() WHERE owner_id=$1", [store.ownerId]);
+  await notices.deliverOne();
+  expect(sent).toHaveLength(1); expect(ids).toEqual([ids[0], ids[0]]);
 });
 
 it('sends a newly enabled channel only the decisions that wait since its consent', async () => {
