@@ -17,3 +17,11 @@ External contributions are currently blocked by the [CLA gate](docs/contributing
 ## Local workspace hygiene
 
 Use the canonical product checkout for sequential work and switch branches there. Do not create a new sibling checkout for every PR. If genuinely concurrent work requires an isolated worktree, keep it in an agreed development-worktree location and retire it when work is integrated. Before removing or moving one, check uncommitted files, ignored local state, active processes and runtime references; preserve required backups and configuration outside Git.
+
+## Database snapshots
+
+`apps/server/migrations/meta` must hold exactly one snapshot (`NNNN_snapshot.json`) plus `_journal.json`. The snapshot file name must match the highest index in `_journal.json`. After running `pnpm db:generate`, delete any older snapshots so that only the newest remains; `pnpm lint` will fail otherwise.
+
+## Counting lines
+
+Run `pnpm count:lines` (optionally with a ref, e.g. `pnpm count:lines v0.4.5`) to see product, test, docs and script line counts and the difference from a reference ref. Product code is `apps/*/src` and `packages/*/src` (including the broker source); tests are `apps/*/test` and `packages/*/test`; docs are `docs/`; scripts are `scripts/`. Generated files are excluded.
