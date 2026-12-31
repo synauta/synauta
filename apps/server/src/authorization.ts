@@ -23,6 +23,7 @@ const git: Record<string, string> = {createBranch: 'Create the item’s review b
 /** A target in words. */
 function targetText(target: string, plan: string | null) {
   const [kind, ...parts] = target.split(':'), last = parts.at(-1);
+  if (kind === 'command') return `Repository command · ${last}`;
   if (kind === 'plan') return plan ?? 'A plan of this room';
   if (kind === 'approach') return `Start on the maker’s plan for an item of ${plan ?? 'a plan of this room'}`;
   if (kind === 'repository') return `${parts.slice(0, -1).join(':')} → ${last}`;
@@ -38,6 +39,14 @@ export async function exceptions(db: Pool | PoolClient, roomId: string): Promise
 export async function addException(c: PoolClient, room: Row, raw: unknown) {
   ownerOnly('change what a room allows');
   const input = ExceptionCreate.parse(raw);
+  if (input.row==='own_work') {
+    if (input.binding!==room.repository_binding_id || (input.itemId && !(await c.query(
+      'SELECT 1 FROM work_items WHERE room_id=$1 AND id=$2',[room.id,input.itemId])).rowCount))
+      throw new DomainError('command_scope_mismatch',409);
+    await c.query("INSERT INTO authorization_exceptions(room_id,work_item_id,row,target,allowed_by) VALUES ($1,$2,'own_work',$3,'Owner')",
+      [room.id,input.itemId??null,exceptionTarget(input)]);
+    return 'The owner allowed an exact project command under the room’s own work rule.';
+  }
   if (authorizationValue(authorizationOf(room), input.row) !== 'ask') throw new DomainError('authorization_row_not_ask', 409, {message: 'Only an action that asks you can have an exception.'});
   await c.query('INSERT INTO authorization_exceptions(room_id,row,target,version,allowed_by) VALUES ($1,$2,$3,$4,$5)', [room.id, input.row, exceptionTarget(input), input.version ?? null, 'Owner']);
   return `Automatic for one target: ${AUTHORIZATION_ROWS[input.row].label} · ${publicText(targetText(exceptionTarget(input), null), 330)}${input.version ? ` · version ${publicText(input.version, 100)}` : ''}.`;
