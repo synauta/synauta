@@ -50,7 +50,8 @@ a change to a codebase. Git is one possible output, not the model.
   - every review verdict (an approval comes to you, and a repeated finding or a
     used-up round limit can stop the item after a request for changes)
   - the report of the finish step
-  - a planner's proposal, and a maker's proposal to split its item
+  - a planner's proposal, a maker's proposal to split its item, and a change of
+    a running plan, also when it is refused
 - A maker's hand-off to the reviewer needs no briefing: it does not stop for you.
 - **Synauta** builds the briefing from what it knows when the system stops the
   item or the plan itself:

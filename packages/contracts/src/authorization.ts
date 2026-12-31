@@ -27,7 +27,7 @@ export const AUTHORIZATION_ROWS: Record<AuthorizationRow, RowInfo> = {
   run: row('Retry, replace an agent, extend an item within the plan’s total', [A, A, A], 'synauta'),
   accept: row('Accept work that its reviewers approved', [M, A, A], 'synauta'),
   share: row('Add accepted work to a shared version that is not final, such as an integration branch or a shared draft', [M, A, A], 'told', {note: 'Synauta decides when it starts.'}),
-  change_plan: row('Change the plan without changing the goal', [M, A, A], 'synauta', {automatic: 'Automatic after review', note: 'Nobody reviews a split yet, so it waits for you.'}),
+  change_plan: row('Change the plan without changing the goal', [M, A, A], 'synauta', {automatic: 'Automatic after review', note: 'What your goal page promises always asks you.'}),
   architecture: row('Architecture and important data structures', [M, M, A], 'told', {automatic: 'Automatic after review, and tell me'}),
   dependency: row('Add a free dependency or external service', [M, M, A], 'told'),
   spend: row('Spend money or exceed the plan’s total', [M, M, M], 'told', {note: 'Synauta enforces the plan’s total.'}),
