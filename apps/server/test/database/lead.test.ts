@@ -194,3 +194,19 @@ it('takes its turn beside an ordinary item that starts after the stop', async ()
   expect(lead.task?.work?.stage).toBe('lead');
   expect((await claim(models[3]!.executionTarget))!.task?.work?.title).toContain('Print posters');
 });
+
+it('asks the owner before replacing a disconnected lead when the room asks before an agent is replaced', async () => {
+  const {room, models, seats, plan} = await running();
+  await store.updateRoom(room.id, {authorization: ON_REVIEW});
+  await turn((await claim(models[0]!.executionTarget))!, blocked);
+  const posters = (await claim(models[3]!.executionTarget))!;
+  await pool.query("UPDATE runners SET last_heartbeat=now()-interval '10 minutes' WHERE id=$1", [models[2]!.executionTarget.slice(7)]);
+  await turn(posters, blocked);
+  // The lead stays, the spare gets nothing, and the owner is told.
+  expect((await store.work.plans.get(plan.id)).leadId).toBe(seats[2]!.id);
+  expect(await claim(models[4]!.executionTarget)).toBeNull();
+  expect((await pool.query<{body: string}>('SELECT body FROM messages WHERE room_id=$1 ORDER BY seq', [room.id])).rows.filter(m => m.body.includes('is not connected')).length).toBe(1);
+  // The owner's replacement hands the open matter to the spare.
+  await store.work.plans.update(plan.id, {lead: seats[4]!.id});
+  expect((await claim(models[4]!.executionTarget))!.task?.work?.lead).toMatchObject({reason: 'stopped', items: [{title: 'NEI-1 Book the park'}]});
+});
