@@ -189,9 +189,10 @@ without an answer and by when (a default that can be undone gives its time; a
 decision that cannot be undone waits), and which work goes on, with a link to
 its card. A step names only the agent, room and item, never the command.
 Sentences with a link, path or file name, credential, code or command are left
-out; a question or recommendation is sent whole or not at all. Before the first
-attempt, decisions answered or withdrawn since queuing are left out, and a
-message with none left is cancelled. There are no outcome notifications.
+out; a question or recommendation is sent whole or not at all. Before each
+attempt, the decisions of a queued message are checked again. If one was
+answered or withdrawn, the message is cancelled and the decisions still open go
+out as a new message with its own event ID. There are no outcome notifications.
 These channels do not yet
 notify platform trial-access approvals. Destinations are configured privately by
 the operator; the workspace owner must then enable each channel. The UI displays

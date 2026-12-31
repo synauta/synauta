@@ -118,15 +118,19 @@ export class NotificationStore {
    const deadline=candidate.first_attempt_at?+new Date(iso(candidate.first_attempt_at))+23*3600000:Infinity;
    const error=!prefs?.[`${candidate.channel}_since`]?'channel_disabled':!adapter?'channel_unconfigured':adapter.targetKey!==candidate.target_key||prefs?.[`${candidate.channel}_target`]!==adapter.targetKey?'destination_changed':Number(candidate.attempts)>=6?'attempt_limit':Date.now()>=deadline?'idempotency_window_elapsed':null;
    if(error){await c.query("UPDATE notification_deliveries SET status=$2,last_error=$3 WHERE id=$1",[candidate.id,error==='channel_disabled'?'cancelled':'failed',error]);return null;}
-   // Decisions answered or withdrawn since the message was queued are left out before its first attempt; a retry keeps
-   // the same body, which may already have arrived. A message with none left is cancelled.
-   let payload=candidate.payload as NotificationPayload;const entries=(payload.decisions??[]) as Entry[];
+   // A message keeps one body for all its attempts. When decisions in it were answered or withdrawn, it is retired; the
+   // ones still open go out as a new message, with its own delivery id and so its own idempotency key.
+   const entries=((candidate.payload as NotificationPayload).decisions??[]) as Entry[];
    if(entries.length){
     const open=new Set((await this.waiting(c,new Date(0),entries.map(e=>e.key))).map(w=>w.key)),left=entries.filter(e=>open.has(e.key));
-    if(!left.length){await c.query("UPDATE notification_deliveries SET status='cancelled',last_error='decision_closed' WHERE id=$1",[candidate.id]);return null;}
-    if(left.length<entries.length&&!Number(candidate.attempts))payload=notice(left);
+    if(left.length<entries.length){
+     await c.query("UPDATE notification_deliveries SET status='cancelled',last_error='decision_closed' WHERE id=$1",[candidate.id]);
+     if(left.length)await c.query("INSERT INTO notification_deliveries(owner_id,event_key,kind,channel,target_key,payload) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,event_key,channel) DO NOTHING",
+      [this.store.ownerId,`decisions:${createHash('sha256').update(left.map(e=>e.key).join(',')).digest('hex')}`,candidate.kind,candidate.channel,candidate.target_key,JSON.stringify(notice(left))]);
+     return null;
+    }
    }
-   return (await c.query<Row>("UPDATE notification_deliveries SET status='sending',attempts=attempts+1,fence=$2,lease_until=clock_timestamp()+interval '30 seconds',first_attempt_at=coalesce(first_attempt_at,clock_timestamp()),payload=$3 WHERE id=$1 RETURNING *",[candidate.id,randomUUID(),JSON.stringify(payload)])).rows[0]!;
+   return (await c.query<Row>("UPDATE notification_deliveries SET status='sending',attempts=attempts+1,fence=$2,lease_until=clock_timestamp()+interval '30 seconds',first_attempt_at=coalesce(first_attempt_at,clock_timestamp()) WHERE id=$1 RETURNING *",[candidate.id,randomUUID()])).rows[0]!;
   });
   if(!row)return;
   const adapter=this.factory(this.store.ownerId).find(a=>a.channel===row.channel)!;
