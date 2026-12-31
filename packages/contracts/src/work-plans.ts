@@ -35,11 +35,10 @@ export const WorkPlanCreate = z.strictObject({
   goal: z.string().trim().max(20000).default(''),
   limits: WorkPlanLimits.partial().default({}),
   /**
-   * An agent of the room that owns the plan's result (P10): after each accepted item it integrates the work
-   * as `integration` says, turns findings into new items, settles items that run out of rounds, and asks
-   * the owner only what only the owner can decide.
+   * The agent that keeps the plan moving when rules do not settle a stop (C5); null for none. Left out, a
+   * room with at least three agents that can take work gets one.
    */
-  lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).optional(),
+  lead: EntityId.nullable().optional(),
   /**
    * An agent of the room that proposes the items from the goal (P1), and room messages or files
    * holding a plan document the agents can read.
@@ -48,13 +47,11 @@ export const WorkPlanCreate = z.strictObject({
 }).refine(v => v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
 /** Changes a plan's settings. */
 export const WorkPlanUpdate = z.strictObject({finalApproval: z.boolean().optional(),
-  /** The plan's lead, or null for none (P10). */
-  lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
+  /** The plan's lead, or null for none (C5). */
+  lead: EntityId.nullable().optional(),
   /** External check names the plan's items do not require (Q2), for example a contributor agreement gate. */
   checksNotRequired: ChecksNotRequired.optional(),
 }).refine(v => v.finalApproval !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
-/** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
-export const WorkPlanAnswer = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
 /** Asks the planner to propose the items again, or for a change of a running plan, with the owner's note. */
 export const WorkPlanRevise = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000)});
 export const WorkPlanStart = z.strictObject({finalApproval: z.boolean().optional(), decisionId: EntityId.optional(),
@@ -159,13 +156,11 @@ export const WorkPlanView = z.strictObject({
   finalApproval: z.boolean().optional(),
   /** Work that its reviewers approve is accepted without the owner, as the room's table says for this plan (C1). */
   acceptsReviewed: z.boolean().default(false),
-  /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
-  leadId: EntityId.nullable().default(null), integration: z.string().default(''),
+  /** The plan's lead and its turns, newest first (C5). */
+  leadId: EntityId.nullable().default(null),
   /** External check names the plan's items do not require (Q2). */
   checksNotRequired: z.array(z.string()).default([]),
   leadItems: z.array(z.strictObject({id: EntityId, title: z.string(), state: WorkState})).default([]),
-  /** The lead's open question, to send with the answer. */
-  leadQuestionId: EntityId.nullable().default(null),
   /** What the owner is asked to decide about the plan, as a decision card (P10). */
   decision: DecisionCard.nullable().default(null),
   /**

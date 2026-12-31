@@ -67,8 +67,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     DELETE /v1/plans/:id/items/:itemId
     POST /v1/plans/:id/items/:itemId/rerun
     POST /v1/plans/:id/start
-    POST /v1/plans/:id/control
-    POST /v1/plans/:id/answer`),
+    POST /v1/plans/:id/control`),
   ...list('refuse', `
     GET /v1/inbox
     GET /v1/templates

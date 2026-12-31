@@ -279,43 +279,34 @@ decision.
 for you, other than the ones you made, and every stop of its items and planning
 for you), how long it waited for you, and how long the agents worked.
 
-## The plan's lead (experimental)
+## The plan's lead
 
-The lead is experimental and off unless you choose one. Without a lead, a plan
-works as described above: the server reports where the plan stands, rules and
-reviews settle what they can, and you decide what needs judgment. A lead takes
-over part of that judgment and holds the plan while it works, so it puts one
-agent back in the middle of the plan. See
-[ADR-0020](adr/0020-room-decision-model.md) for why it is not the default.
+A **lead** is an agent of the room that keeps a plan moving when rules do not
+settle something. It does not own the plan, and it is never the maker or
+reviewer of the plan or of one of its items. A new plan gets a lead when at
+least three agents of the room can take work; with fewer, rules apply and
+judgment goes to you. The lead is chosen when the plan is created, among the agents
+other than its planner and reviewer, and the planner gives it no item. Choose another
+lead, or none, on the plan page.
 
-A plan can have a **lead**: an agent of the room that owns the plan's result,
-so you decide only at milestones and on what only you can decide. Choose it on
-the plan page, under **Experimental: a lead for this plan**, with how it integrates accepted work, for example "merge each
-accepted branch into release/next and run the tests" or "add each booking to
-the shared calendar". The lead's connector must support leading (0.4.1 or
-later).
+The lead is woken only:
 
-- **After an item is accepted**, the lead takes a turn: it integrates the work
-  as the plan says, reads the item's reviews, and adds new items for findings
-  that still need work. They join the plan selected, after the items there.
-  Items accepted while the lead works wait for its next turn. The next items
-  start once the lead's turn ends, and a milestone waits for it too, so you try
-  the integrated result.
-- **When an item runs out of review rounds**, it goes to the lead first. The
-  lead gives the maker guidance that settles the finding, and the item gets two
-  more rounds; the next time it runs out, you decide. If the lead cannot settle
-  it, you decide at once.
-- **When only you can decide**, the lead asks: a question, two or three options
-  and its recommendation. The plan pauses with a decision card; choose an
-  option or answer in your own words, and the lead goes on with your answer.
-  Resuming the plan instead continues without an answer.
+- when an item stops for you and no rule settles it, or stops again after a rule;
+- when several items of the plan wait for you at the same time;
+- when the plan has used 80% of its execution time or cost limit.
 
-The lead's turns are work items of their own, listed on the plan page. Their
-time counts in the plan's measures. A lead turn that stops for you holds the
-plan until you answer it. Work accepted before you chose the lead is not handed
-to it. The lead is told not to publish, deploy to production, merge into a
-protected branch, delete data or message other people unless your notes approve
-it.
+It is woken once for each of these. It then adjusts how the work runs (another
+maker or reviewer, a waiting turn run again, more time for an item within the
+plan's total, or an item that runs beside the others), asks for a plan change,
+which the plan's maker and reviewer decide, or asks you a question with a
+recommendation and ready answers. The room records each step. It cannot add or
+change items, change or review the plan, or accept work. Other items go on and
+new ones start while it has a turn. The item's maker finishes accepted work; a
+joint integration test is an ordinary item with a maker and a reviewer.
+
+All state is in Synauta. A lead whose agent is not connected is replaced by a
+free agent of the room that can take the work, and you can replace it at any
+time; the new lead continues with what was open.
 
 ## Totals and briefing
 
@@ -370,15 +361,13 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
   `independent`, `origin` (`owner`, `planner`, `split` or `lead`), `edited`, `waived`,
   `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
   `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `acceptsReviewed`,
-  `decision`, `finalApproval`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
+  `decision`, `finalApproval`, `measures`, `leadId`, `leadItems` and `waitingFor`
   (`paused`, `proposal`, `split`, `lead`, `blocked`, `acceptance` or null). Work
   items carry `decision` too.
-- `POST /v1/rooms/{id}/plans` takes `lead` (`participantId`, `integration`);
-  `PATCH /v1/plans/{id}` (`lead`, or `lead: null` to remove it)
-  changes it. The owner can set `finalApproval` (default false) with this
+- `POST /v1/rooms/{id}/plans` takes `lead` (a participant, or null for none;
+  left out, the plan gets one as described above); `PATCH /v1/plans/{id}`
+  (`lead`, or `lead: null` to remove it) changes it. The owner can set `finalApproval` (default false) with this
   PATCH or with `POST /v1/plans/{id}/start`. Omitting it preserves the choice.
-- `POST /v1/plans/{id}/answer` (`note`) answers the lead's question; without one,
-  `work_plan_no_question`.
 - Change items with `POST /v1/plans/{id}/items`,
   `PATCH /v1/plans/{id}/items/{itemId}` (`spec`, `selected`, `dependsOn`,
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
