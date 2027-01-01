@@ -9,6 +9,8 @@ type Thread = Advice['conversations'][number];
 type Names = Map<string, string>;
 type Words = PermissionText['frame']['advisor'];
 const EN = permissionText().frame.advisor;
+/** Synauta's own fixed messages from the server, in the card's language. Names, questions and agent replies stay as they are. */
+const say = (w: Words, text: string) => w.server[text] ?? text;
 type Props = {roomId: string; /** The disclosure's name and its words, in the card's language. */ label?: string; words?: Words} & (
   | {kind: Target['kind']; id: string; history?: boolean; explain?: boolean}
   | {kind: 'room'; id?: never; history?: never; explain?: never}
@@ -31,7 +33,7 @@ export function Discussion({thread, names, words: w = EN}: {thread: Thread; name
       }[event.type];
       return <div className={'advisor-event event-' + event.type} key={i}>
         <strong>{label}</strong> <time dateTime={event.at}>{new Date(event.at).toLocaleString(w.locale)}</time>
-        <div>{event.text}</div>
+        <div>{['failure', 'withdrawn', 'selection'].includes(event.type) ? say(w, event.text) : event.text}</div>
       </div>;
     })}
     {thread.pending && <p role="status">{thread.started ? w.answering(waiting) : w.notStarted(waiting)}{w.keepsWaiting}</p>}
@@ -76,7 +78,7 @@ function AdvisorPanel({roomId, kind, id, history, explain, words: w = EN}: Props
     } catch (e) {
       if (version.current === current) {
         const problem = e instanceof ApiError && (e.body as {problem?: unknown} | null)?.problem;
-        setError(typeof problem === 'string' ? problem : errorText(e));
+        setError(typeof problem === 'string' ? say(w, problem) : errorText(e));
       }
       return false;
     } finally {
@@ -161,8 +163,8 @@ export function AdvisorControls({view, names, active, saving, request, target, e
     const source = view.source;
     return <>
       <p>{w.explain(source ? name(source) : w.theAgent)}</p>
-      {view.sourceReason && <p role="status">{source && name(source) + ' · '}{view.sourceReason}.</p>}
-      {source && !view.sourceReason && view.sourceBusy && <p role="status">{w.busyWaits(name(source), view.sourceBusy)}{view.free && w.freeElsewhere(name(view.free))}</p>}
+      {view.sourceReason && <p role="status">{source && name(source) + ' · '}{say(w, view.sourceReason)}.</p>}
+      {source && !view.sourceReason && view.sourceBusy && <p role="status">{w.busyWaits(name(source), say(w, view.sourceBusy))}{view.free && w.freeElsewhere(name(view.free))}</p>}
       {withdraw}
       {source && !view.sourceReason && box(source, w.questionFor(name(source)))}
     </>;
@@ -180,8 +182,8 @@ export function AdvisorControls({view, names, active, saving, request, target, e
     <p>{target ? w.intro
       : 'Automatic prefers the planner. Without a planner it tries a reviewer, then another available agent. Among them it prefers one that is free. Changes save immediately.'}</p>
     {unavailable && <p role="status">{w.noAdvisor}</p>}
-    {target && !unavailable && view.reason && <p role="status">{choice && name(choice) + ' · '}{view.reason}. {w.choose}</p>}
-    {target && selected && !pending && busy(selected) && <p role="status">{w.busy(name(selected), busy(selected)!)}
+    {target && !unavailable && view.reason && <p role="status">{choice && name(choice) + ' · '}{say(w, view.reason)}. {w.choose}</p>}
+    {target && selected && !pending && busy(selected) && <p role="status">{w.busy(name(selected), say(w, busy(selected)!))}
       {free ? <> {w.freeNow(name(free))} <button type="button" disabled={disabled} onClick={() => select(free)}>{w.instead(name(free))}</button></> : w.noneFree}</p>}
     {target && pending && holder && <div className="advisor-move" role="group" aria-label={w.move}>
       {withdraw}
@@ -192,13 +194,13 @@ export function AdvisorControls({view, names, active, saving, request, target, e
       <select value={choice ?? ''} disabled={disabled || (unavailable && !choice)} onChange={e => select(e.target.value || null)}>
         <option value="">{target && view.roomDefault ? w.roomDefault : w.automatic}</option>
         {candidates.map(a => <option key={a.participantId} value={a.participantId} disabled={!!a.reason}>
-          {name(a.participantId)}{a.reason ? ' — ' + a.reason : a.busy ? w.busyMark : ''}
+          {name(a.participantId)}{a.reason ? ' — ' + say(w, a.reason) : a.busy ? w.busyMark : ''}
         </option>)}
       </select>
     </label>
     {target && !unavailable && box(selected, selected ? w.questionFor(name(selected)) : w.advisorQuestion)}
     {candidates.some(a => a.reason) && <details><summary>{w.unavailable}</summary>
-      {candidates.filter(a => a.reason).map(a => <p key={a.participantId}>{name(a.participantId)} · {a.reason}</p>)}
+      {candidates.filter(a => a.reason).map(a => <p key={a.participantId}>{name(a.participantId)} · {say(w, a.reason!)}</p>)}
     </details>}
   </>;
 }
