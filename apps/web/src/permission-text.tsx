@@ -90,7 +90,7 @@ const zh: PermissionText = {
   frame: {needsYou: '需要你', saving: '正在保存决定…', help: '关于这个决定的帮助', explain: '问这个代理', ask: '问顾问', history: '顾问记录'},
   card: {
     label: agent => `${agent} 请你允许一个步骤`, ended: '这个请求已经结束，不能再回答。',
-    closed: '这个请求已经结束，代理没有用到你的回答。这一步没有被允许。', ownClosed: true,
+    closed: '请求已结束，这次提交的回答没有生效。', ownClosed: true,
     failed: () => '没能确认你的回答是否已送达。请再试一次。', step: '决定是否允许这一步',
     waits: (agent, item) => <>{agent} 在这一步之前等你决定{item && <>，这一步属于 {item}</>}。这一步还没有做。</>,
     programAt: at => <>程序会在 {at} 停止等待。</>, programMay: '程序随时可能停止等待。',
