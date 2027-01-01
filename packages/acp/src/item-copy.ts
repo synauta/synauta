@@ -13,13 +13,13 @@ export async function current(copy: Copy) {
 }
 
 const sensitive = (part:string) => /(secret|token|passwd|password|credential|private|id_rsa|id_ed|id_ecdsa|id_dsa|sign[-_]?in|service[-_]account|netrc|cookie|npmrc|^(mcp|opencode|claude)\.jsonc?$|\.(pem|p12|pfx|env|key)$|^env(\.|$))/i.test(part);
-/** Whether a path in the copy says that it holds sign-in data, or lies in a hidden folder. The one name rule, for direct reads and changes, searches and git. */
+/** Whether a path in the copy says that it holds sign-in data, or lies in a hidden folder. The one name rule, for direct reads and changes, searches and git. Only `.github` at the root of the copy is an ordinary folder. */
 export const protectedName = (path:string) => path.split('/').some(part=>sensitive(part.replace(/^\./,''))) ||
-  /(^|\/)\.[^/]+\/|(login|auth(?!or)|session|key)[\w-]*(\.(json|ya?ml|toml|txt|ini))?$/i.test(path);
+  /(^(?!\.github\/)|\/)\.[^/]+\//.test(path) || /(login|auth(?!or)|session|key)[\w-]*(\.(json|ya?ml|toml|txt|ini))?$/i.test(path);
 function ordinary(root:string,path:string) {
   const parts = path.slice(root.length+1).split(sep);
   return path.startsWith(root+sep) && !protectedName(parts.join('/')) &&
-    parts.every(part=>/^[a-z0-9_][a-z0-9_.-]*$/i.test(part) && !part.endsWith('.'));
+    parts.every((part,n)=>(!n && part==='.github') || /^[a-z0-9_][a-z0-9_.-]*$/i.test(part) && !part.endsWith('.'));
 }
 
 // Check both names, including a new file's existing parent. A dangling link is not a new file.

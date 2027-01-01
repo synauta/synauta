@@ -546,6 +546,37 @@ it('does not retry a failed turn after a refused step', async () => {
   expect(await s.did()).not.toContain('retried');
 });
 
+it('retries a failed turn once after a step was refused in an earlier turn', async () => {
+  const {w, a, ask, post, s, change} = await steps();
+  await change({own_work:'ask'});
+  await a.decide((await post(ask())).id,'deny');
+  await fail(w);
+  await store.work.decide(s.id,'answer','Go on without it.');
+  await end(await s.make(),{status:'failed',text:'',errorCode:'adapter_failed',quiescent:true});
+  expect(await s.did()).toEqual(['retried']);
+});
+
+it('extends the limits once after an automatic retry in the same stage and round', async () => {
+  const s = await start(BALANCED,{limits:{seconds:60}},{limits:{seconds:120}});
+  await fail(await s.make());
+  const w = await s.make(), runner = w.instance.executionTarget.slice(7);
+  await pool.query("UPDATE runs SET started_at=now()-interval '60 seconds',deadline_at=now()-interval '1 millisecond' WHERE id=$1",[w.lease.runId]);
+  await runners.control(runner,{runnerId:runner,leases:[{runId:w.lease.runId,fencingToken:w.lease.fencingToken}]});
+  await end(w,{status:'cancelled',errorCode:'server_cancelled',text:''});
+  expect(await s.did()).toEqual(['extended','retried']);
+  expect((await s.make()).task?.work?.stage).toBe('make');
+});
+
+it('records an error with one item and goes on with the others', async () => {
+  const [first, second] = [await start(BALANCED), await start(BALANCED)];
+  for (const s of [first, second]) await turn(await s.make(),{...ready,outputs:githubOutputs,externalChecks:[pending]});
+  const locked = store.work.locked.bind(store.work);
+  const spy = vi.spyOn(store.work, 'locked').mockImplementation(((id: string, fn: never) => id === first.id ? Promise.reject(new Error('connection lost')) : locked(id, fn)) as typeof locked);
+  try { await poll({check_runs:[job]}); } finally { spy.mockRestore(); }
+  expect((await store.work.get(first.id)).events.find(e => e.type === 'rule_error')?.detail).toEqual({detail:'connection lost'});
+  expect((await second.review()).task?.work?.stage).toBe('review');
+});
+
 it('does not retry a cancelled task',async () => {
   const s = await start(BALANCED);
   const task = (await store.work.get(s.id)).turns[0]!.taskId;

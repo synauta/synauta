@@ -51,8 +51,8 @@ type Target = Extract<AdvisorInput, {op: 'ask'}>['target']['kind'];
 /** The one place on a card for help with it. Help never decides, and nothing asked here answers the card. */
 export function CardHelp({kind, id, roomId, pending, words = permissionText().frame}: {kind: Target; id: string; roomId: string; pending: boolean; words?: PermissionText['frame']}) {
   return <div className="card-help" role="group" aria-label={words.help}>
-    {pending && <Advisor kind={kind} roomId={roomId} id={id} explain label={words.explain}/>}
-    {pending && <Advisor kind={kind} roomId={roomId} id={id} label={words.ask}/>}
-    <Advisor kind={kind} roomId={roomId} id={id} history label={words.history}/>
+    {pending && <Advisor kind={kind} roomId={roomId} id={id} explain label={words.explain} words={words.advisor}/>}
+    {pending && <Advisor kind={kind} roomId={roomId} id={id} label={words.ask} words={words.advisor}/>}
+    <Advisor kind={kind} roomId={roomId} id={id} history label={words.history} words={words.advisor}/>
   </div>;
 }

@@ -2,36 +2,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Advice, AdvisorInput, RoomParticipant } from '@synauta/contracts';
 import { api, ApiError, errorText } from './api.js';
+import { permissionText, type PermissionText } from './permission-text.js';
 
 type Target = Extract<AdvisorInput, {op: 'ask'}>['target'];
 type Thread = Advice['conversations'][number];
 type Names = Map<string, string>;
-type Props = {roomId: string; /** The disclosure's name, in the card's language. */ label?: string} & (
+type Words = PermissionText['frame']['advisor'];
+const EN = permissionText().frame.advisor;
+type Props = {roomId: string; /** The disclosure's name and its words, in the card's language. */ label?: string; words?: Words} & (
   | {kind: Target['kind']; id: string; history?: boolean; explain?: boolean}
   | {kind: 'room'; id?: never; history?: never; explain?: never}
   | {kind: 'history'; id?: never; history?: never; explain?: never}
 );
 
-export function Discussion({thread, names}: {thread: Thread; names: Names}) {
-  const waiting = thread.participantId ? names.get(thread.participantId) ?? 'The agent' : 'The agent';
+export function Discussion({thread, names, words: w = EN}: {thread: Thread; names: Names; words?: Words}) {
+  const l = w.labels, waiting = thread.participantId ? names.get(thread.participantId) ?? w.theAgent : w.theAgent;
   return <div className="advisor-thread">
     <strong>{thread.question}</strong>
     {thread.events.map((event, i) => {
       const name = event.participantId && names.get(event.participantId);
       const label = {
-        owner: event.mode === 'explain' ? 'Your question to ' + (name ?? 'the agent') + ' · explanation only' : 'Your question',
-        advisor: 'Advisor · ' + (name ?? 'Agent'),
+        owner: event.mode === 'explain' ? l.explainTo(name || w.theAgent) : l.owner,
+        advisor: l.advisor + ' · ' + (name || w.agent),
         // Never taken for independent advice: it comes from the agent whose work the card is.
-        explanation: 'From the agent whose work this is · ' + (name ?? 'Agent') + ' · not independent advice',
-        selection: name ? 'Advisor selection · ' + name : 'Advisor selection',
-        failure: 'Help unavailable', withdrawn: 'Withdrawn', decision: event.ownerDecision ? 'Your decision' : 'Outcome',
+        explanation: l.explanation + ' · ' + (name || w.agent) + ' · ' + l.notIndependent,
+        selection: name ? l.selection + ' · ' + name : l.selection,
+        failure: l.failure, withdrawn: l.withdrawn, decision: event.ownerDecision ? l.decision : l.outcome,
       }[event.type];
       return <div className={'advisor-event event-' + event.type} key={i}>
-        <strong>{label}</strong> <time dateTime={event.at}>{new Date(event.at).toLocaleString()}</time>
+        <strong>{label}</strong> <time dateTime={event.at}>{new Date(event.at).toLocaleString(w.locale)}</time>
         <div>{event.text}</div>
       </div>;
     })}
-    {thread.pending && <p role="status">{thread.started ? waiting + ' is answering.' : waiting + ' has not started yet.'} The card keeps waiting for you, and you can still decide now.</p>}
+    {thread.pending && <p role="status">{thread.started ? w.answering(waiting) : w.notStarted(waiting)}{w.keepsWaiting}</p>}
   </div>;
 }
 
@@ -51,7 +54,7 @@ export function Advisor(props: Props) {
   </details>;
 }
 
-function AdvisorPanel({roomId, kind, id, history, explain}: Props) {
+function AdvisorPanel({roomId, kind, id, history, explain, words: w = EN}: Props) {
   const [names, setNames] = useState<Names>(new Map());
   const [view, setView] = useState<Advice>();
   const [error, setError] = useState('');
@@ -100,16 +103,16 @@ function AdvisorPanel({roomId, kind, id, history, explain}: Props) {
 
   const changePage = (page: number) => { setView(undefined); setOffset(page); };
   return <div className="advisor-body">
-    {error ? <div role="alert">Could not update advice. {error} <button type="button" onClick={() => void read()}>Retry</button></div>
-      : !view ? <span role="status">Loading advisor…</span> : saving && <span role="status">Saving…</span>}
+    {error ? <div role="alert">{w.failed} {error} <button type="button" onClick={() => void read()}>{w.retry}</button></div>
+      : !view ? <span role="status">{w.loading}</span> : saving && <span role="status">{w.saving}</span>}
     {view && <>
-      {history && !view.conversations.length && <p>No discussion yet.</p>}
-      {active && <Discussion thread={active} names={names}/>}
-      {!history && (kind === 'room' || view.decisionId) && <AdvisorControls key={controlsKey(view, active)} {...{view, names, active, saving, request, target, explain}}/>}
-      {!history && target && !view.decisionId && <p>No decision is waiting here.</p>}
+      {history && !view.conversations.length && <p>{w.none}</p>}
+      {active && <Discussion thread={active} names={names} words={w}/>}
+      {!history && (kind === 'room' || view.decisionId) && <AdvisorControls key={controlsKey(view, active)} {...{view, names, active, saving, request, target, explain, words: w}}/>}
+      {!history && target && !view.decisionId && <p>{w.noDecision}</p>}
       {view.conversations.filter(t => t !== active).map(t => view.decisionId
-        ? <details key={t.decisionId}><summary>Earlier discussion · {t.question}</summary><Discussion thread={t} names={names}/></details>
-        : <Discussion key={t.decisionId} thread={t} names={names}/>)}
+        ? <details key={t.decisionId}><summary>{w.earlier} · {t.question}</summary><Discussion thread={t} names={names} words={w}/></details>
+        : <Discussion key={t.decisionId} thread={t} names={names} words={w}/>)}
       {kind === 'history' && <>
         {!view.conversations.length && <p>No more saved discussions.</p>}
         {offset > 0 && <button type="button" onClick={() => changePage(offset - 10)}>Newer discussions</button>}
@@ -125,9 +128,9 @@ export function controlsKey(view: Advice, active: Thread | undefined) {
   return view.decisionId + ':' + (active?.events.filter(e => e.type === 'failure' || e.type === 'withdrawn').length ?? 0);
 }
 
-export function AdvisorControls({view, names, active, saving, request, target, explain = false}: {
+export function AdvisorControls({view, names, active, saving, request, target, explain = false, words: w = EN}: {
   view: Advice; names: Names; active: Thread | undefined; saving: boolean;
-  request: (body: AdvisorInput) => Promise<boolean>; target: Target | null; explain?: boolean | undefined;
+  request: (body: AdvisorInput) => Promise<boolean>; target: Target | null; explain?: boolean | undefined; words?: Words;
 }) {
   const last = active?.events.at(-1);
   const asked = active?.events.findLast(e => e.type === 'owner');
@@ -136,7 +139,7 @@ export function AdvisorControls({view, names, active, saving, request, target, e
   const [question, setQuestion] = useState(failed ? asked!.text : '');
   const {decisionId, selected, candidates} = view;
   const mode = explain ? 'explain' as const : 'advice' as const;
-  const name = (id: string) => names.get(id) ?? 'Agent ' + id.slice(0, 8);
+  const name = (id: string) => names.get(id) ?? w.agent + ' ' + id.slice(0, 8);
   const pending = Boolean(active?.pending);
   const disabled = saving || pending;
   const busy = (id: string | null | undefined) => candidates.find(a => a.participantId === id)?.busy ?? null;
@@ -146,23 +149,22 @@ export function AdvisorControls({view, names, active, saving, request, target, e
   const resend = (participantId: string, as = mode) => {
     if (target && decisionId) void request({op: 'resend', target, decisionId, participantId, mode: as}).then(ok => ok && setQuestion(''));
   };
-  const withdraw = target && decisionId && pending && <button type="button" disabled={saving} onClick={() => void request({op: 'withdraw', target, decisionId})}>Withdraw question</button>;
+  const withdraw = target && decisionId && pending && <button type="button" disabled={saving} onClick={() => void request({op: 'withdraw', target, decisionId})}>{w.withdraw}</button>;
   const again = (participantId: string | null | undefined) => failed && participantId && question.trim() === asked!.text &&
-    <button type="button" className="primary" disabled={disabled} onClick={() => resend(participantId)}>Ask again</button>;
+    <button type="button" className="primary" disabled={disabled} onClick={() => resend(participantId)}>{w.again}</button>;
   const box = (to: string | null | undefined, label: string) => <>
     <label>{label}<textarea rows={3} maxLength={4000} disabled={disabled} value={question} onChange={e => setQuestion(e.target.value)}/></label>
-    {!question.trim() && <small>Write a question to send it.</small>}
-    {again(to) || <button type="button" disabled={disabled || !to || !question.trim()} onClick={() => to && void ask(to)}>Send question</button>}
+    {!question.trim() && <small>{w.write}</small>}
+    {again(to) || <button type="button" disabled={disabled || !to || !question.trim()} onClick={() => to && void ask(to)}>{w.send}</button>}
   </>;
   if (explain) {
     const source = view.source;
     return <>
-      <p>Ask {source ? name(source) : 'the agent'} what it means. It only explains: its reply is not independent advice and not an answer to the card. The card keeps waiting for you and no work starts.</p>
+      <p>{w.explain(source ? name(source) : w.theAgent)}</p>
       {view.sourceReason && <p role="status">{source && name(source) + ' · '}{view.sourceReason}.</p>}
-      {source && !view.sourceReason && view.sourceBusy && <p role="status">{name(source)} is busy now: {view.sourceBusy}. Your question waits until it is free.
-        {view.free && <> For an independent opinion now, {name(view.free)} is free under Ask an advisor.</>}</p>}
+      {source && !view.sourceReason && view.sourceBusy && <p role="status">{w.busyWaits(name(source), view.sourceBusy)}{view.free && w.freeElsewhere(name(view.free))}</p>}
       {withdraw}
-      {source && !view.sourceReason && box(source, 'Question for ' + name(source))}
+      {source && !view.sourceReason && box(source, w.questionFor(name(source)))}
     </>;
   }
   const unavailable = !candidates.some(a => !a.reason);
@@ -175,28 +177,27 @@ export function AdvisorControls({view, names, active, saving, request, target, e
   const holder = active?.pending ? active.participantId : null;
   const others = candidates.filter(a => !a.reason && a.participantId !== holder);
   return <>
-    <p>{target ? 'Ask another agent for an independent opinion on this decision. Only you can decide. Never share passwords or codes.'
+    <p>{target ? w.intro
       : 'Automatic prefers the planner. Without a planner it tries a reviewer, then another available agent. Among them it prefers one that is free. Changes save immediately.'}</p>
-    {unavailable && <p role="status">No eligible advisor. Connect another room agent or try again later.</p>}
-    {target && !unavailable && view.reason && <p role="status">{choice && name(choice) + ' · '}{view.reason}. Choose an available agent.</p>}
-    {target && selected && !pending && busy(selected) && <p role="status">{name(selected)} is busy: {busy(selected)}.
-      {free ? <> {name(free)} is free now. <button type="button" disabled={disabled} onClick={() => select(free)}>Ask {name(free)} instead</button></>
-        : ' No other agent is free now, so your question waits for it.'}</p>}
-    {target && pending && holder && <div className="advisor-move" role="group" aria-label="Move the waiting question">
+    {unavailable && <p role="status">{w.noAdvisor}</p>}
+    {target && !unavailable && view.reason && <p role="status">{choice && name(choice) + ' · '}{view.reason}. {w.choose}</p>}
+    {target && selected && !pending && busy(selected) && <p role="status">{w.busy(name(selected), busy(selected)!)}
+      {free ? <> {w.freeNow(name(free))} <button type="button" disabled={disabled} onClick={() => select(free)}>{w.instead(name(free))}</button></> : w.noneFree}</p>}
+    {target && pending && holder && <div className="advisor-move" role="group" aria-label={w.move}>
       {withdraw}
       {others.map(a => <button type="button" key={a.participantId} disabled={saving} onClick={() => resend(a.participantId, 'advice')}>
-        Give it to {name(a.participantId)}{a.busy ? ' (busy)' : ''}</button>)}
+        {w.giveTo(name(a.participantId), Boolean(a.busy))}</button>)}
     </div>}
-    <label>{target ? 'Advisor for this decision' : 'Default advisor'}
+    <label>{target ? w.advisorFor : 'Default advisor'}
       <select value={choice ?? ''} disabled={disabled || (unavailable && !choice)} onChange={e => select(e.target.value || null)}>
-        <option value="">{target && view.roomDefault ? 'Use room default' : 'Automatic'}</option>
+        <option value="">{target && view.roomDefault ? w.roomDefault : w.automatic}</option>
         {candidates.map(a => <option key={a.participantId} value={a.participantId} disabled={!!a.reason}>
-          {name(a.participantId)}{a.reason ? ' — ' + a.reason : a.busy ? ' — busy' : ''}
+          {name(a.participantId)}{a.reason ? ' — ' + a.reason : a.busy ? w.busyMark : ''}
         </option>)}
       </select>
     </label>
-    {target && !unavailable && box(selected, selected ? 'Question for ' + name(selected) : 'Advisor question')}
-    {candidates.some(a => a.reason) && <details><summary>Unavailable agents</summary>
+    {target && !unavailable && box(selected, selected ? w.questionFor(name(selected)) : w.advisorQuestion)}
+    {candidates.some(a => a.reason) && <details><summary>{w.unavailable}</summary>
       {candidates.filter(a => a.reason).map(a => <p key={a.participantId}>{name(a.participantId)} · {a.reason}</p>)}
     </details>}
   </>;
