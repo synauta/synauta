@@ -23,11 +23,11 @@ const COMMANDS: Record<string, Command> = {
   'git commit': {flags: /^(?:-a|-q|--amend|--no-edit)$/, value: /^(?:-m|-am)$/, paths: false},
 };
 
-/** The words of each command that `&&`, `;` or `|` joins, or null when a shell could read anything else in them. */
+/** The words of each command that `&&`, `||`, `;` or `|` joins, or null when a shell could read anything else in them. */
 function parse(command: string): Word[][] | null {
   const parts: Word[][] = [[]];
   // Spaces, a joint, the message form that Claude Code is taught (a quoted here-document without anything a shell expands), or a word.
-  const token = /( +)|(&&|;|\|(?!\|))|("\$\(cat <<'EOF'\n(?:(?!EOF\n)[^$`\\"\n]*\n)*EOF\n[ \n]*\)")(?=[ ;&|]|$)|((?:'[^'\0\r]*'|"[^"$`\\!\0\r]*"|[\w@%+:,./-][\w@%+:,./=-]*)+)/y;
+  const token = /( +)|(&&|;|\|\|?)|("\$\(cat <<'EOF'\n(?:(?!EOF\n)[^$`\\"\n]*\n)*EOF\n[ \n]*\)")(?=[ ;&|]|$)|((?:'[^'\0\r]*'|"[^"$`\\!\0\r]*"|[\w@%+:,./-][\w@%+:,./=-]*)+)/y;
   for (let at = 0; at < command.length; at = token.lastIndex) {
     token.lastIndex = at;
     const [, , joint, message, word] = token.exec(command) ?? [];

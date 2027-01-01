@@ -221,14 +221,14 @@ it('allows the short list of reading and local git commands in the copy, and not
   const message=(body:string)=>`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
   for(const command of ['git status','git status --short','git diff','git diff HEAD -- src/note.txt','git diff --stat','git log --oneline -5','git log -1 --stat --format=%H%n%B','ls','ls -la src','pwd','cat src/note.txt',
     'grep old src/note.txt','grep -rn "old|new" src','rg -n old src',"rg -g '*.txt' old src | head -20",'git add src/note.txt','git add -- src/gone.txt','git add -A','git commit -m Update',
-    'git add src/note.txt && git commit -m "Update: a (small) note; done"',message("Update the note\n\nIt's (now) new."),'git status; git diff',`cd ${copy.root} && git status && git diff | head -n 50`])
+    'git add src/note.txt && git commit -m "Update: a (small) note; done"',message("Update the note\n\nIt's (now) new."),'git status; git diff','ls -la; rg -n "old" src || grep -rn "old" --exclude-dir=.git src',`cd ${copy.root} && git status && git diff | head -n 50`])
     expect(await rule(command),command).toBe('local');
   for(const command of ['cat ../outside.txt','cat src/link.txt','cat src/up/outside.txt','cat data/sign-in.txt','pnpm test && cat src/note.txt','pnpm test; git status',
     'ls ..','ls src/up','ls /','ls ~','cat '+outside,'cat src/../src/note.txt','cat .env','cat $HOME/x','cat src/*','cat "$(id)"','cat `id`','cat src/note.txt > src/new.txt','cat < src/note.txt','cat src/note.txt &','git status || other','git status\nother',
     'grep -r old data','grep -rn synthetic .','rg synthetic','rg synthetic data','grep -R old src','grep -f ../outside.txt src/note.txt','grep old src/link.txt','rg --pre sh old src','rg -uu old src','rg -L old src','rg old src/up',
     'git diff HEAD~1','git diff main','git diff --no-index src/note.txt ../outside.txt','git diff --output=src/new.txt','git diff --ext-diff','git log -p','git show HEAD:data/sign-in.txt','git -C .. status','git -c core.fsmonitor=x status','git add ../outside.txt','git add src/link.txt',
     'git add data/sign-in.txt','git commit -F ../outside.txt','git commit -m x ../outside.txt','git commit -m "$(id)"','git push','git checkout .','git config core.hooksPath src','GIT_DIR=../x git status','env git status','sh -c "git status"','find . -name x','sed -n 1p src/note.txt',
-    message('a\nEOF\nid\ncat <<X'),message('a $(id)'),message('a " b'),'cd src && git status',`cd ${temp} && git status`,'git status &&',' && git status','"git status"',"=ls"])
+    message('a\nEOF\nid\ncat <<X'),message('a $(id)'),message('a " b'),'cd src && git status',`cd ${temp} && git status`,'git status &&','git status ||','git status ||| ls','git status |& ls',' && git status','"git status"',"=ls"])
     expect(await rule(command),command).toBeUndefined();
   for(const source of ['hermes','codex','grok','custom'])expect(await rule('git status',source),source).toBeUndefined();
   expect((await inspectStep(claudeBash('git status'),copy,'claude','subagent')).proof).toBeUndefined();
