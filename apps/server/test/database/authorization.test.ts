@@ -336,9 +336,9 @@ async function steps() {
   return {s,w,a,scope,ask,post,poll,change};
 }
 it('allows once on consumption, records only the rule and kind, and rejects swapped requests and replays', async()=>{
-  const {s,a,ask,post}=await steps();
-  for(const kind of ['read','edit'] as const) {
-    const q=ask({...ask().facts,kind});
+  const {s,a,ask,post,scope}=await steps();
+  for(const [kind,rule] of [['read','file'],['edit','file'],['command','local']] as const) {
+    const q=ask({...ask().facts,kind,proof:{...scope,rule}});
     const check=await post(q);
     expect(check.recheck).toBeTruthy();
     expect(await a.pending()).toEqual([]);
@@ -348,7 +348,7 @@ it('allows once on consumption, records only the rule and kind, and rejects swap
     expect((await post(q)).status).toBe('cancelled');
   }
   const events=(await store.work.get(s.id)).events.filter(e=>e.detail.what==='step');
-  expect(events.map(e=>e.detail.rule)).toEqual(['file','file']);
+  expect(events.map(e=>e.detail.rule)).toEqual(['file','file','local']);
   expect(JSON.stringify(events)).not.toMatch(/private|pwd/);
   expect(events.every(e=>e.type==='automatic' && e.detail.row==='own_work')).toBe(true);
 });
@@ -360,7 +360,7 @@ it('matches an active command by binding, item, complete command, and rechecks w
   const grant=async(item:string|null)=>store.changeException(s.room.id,{add:{row:'own_work',binding:scope.binding,target,...item ? {itemId:item} : {}}});
   await grant(s.id);
   for(const facts of [{...command,target:'pnpm test --changed'},{...command,target:'pnpm test && other'},
-    {...command,proof:{...command.proof!,binding:randomUUID()}}]){
+    {...command,proof:{...command.proof!,binding:randomUUID()}},{...command,kind:'push' as const,proof:{...scope,rule:'local' as const}}]){
     expect((await post(ask(facts))).recheck).toBeUndefined();
   }
   const q=ask(command), check=await post(q);
