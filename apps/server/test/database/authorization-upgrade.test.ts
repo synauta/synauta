@@ -29,26 +29,26 @@ type Case = {delegation?: object | null; grants?: string[]; plans?: ('milestones
 const on = (off?: string) => ({enabled: true, ...Object.fromEntries(SWITCHES.map(s => [s, s !== off]))});
 const git = (...actions: string[]) => actions.map(a => `own_work git:${a}:${REPO}:next`);
 const CASES: Record<string, Case> = {
-  'delegation on': {delegation: on(), rows: ['run', 'accept', 'share']},
-  'delegation on, with defaults left out': {delegation: {enabled: true}, rows: ['run', 'accept', 'share']},
-  'without acceptReview': {delegation: on('acceptReview'), rows: ['run', 'share']},
+  'delegation on': {delegation: on(), rows: ['accept', 'share']},
+  'delegation on, with defaults left out': {delegation: {enabled: true}, rows: ['accept', 'share']},
+  'without acceptReview': {delegation: on('acceptReview'), rows: ['share']},
   'without extendLimits': {delegation: on('extendLimits'), rows: ['accept', 'share']},
   'without retryFailure': {delegation: on('retryFailure'), rows: ['accept', 'share']},
   'without repeatFinding': {delegation: on('repeatFinding'), rows: ['accept', 'share']},
-  'without scopedSplit': {delegation: on('scopedSplit'), rows: ['run', 'accept', 'share']},
-  'without optionalChecks': {delegation: on('optionalChecks'), rows: ['run', 'share']},
-  'without integrate': {delegation: on('integrate'), rows: ['run', 'accept']},
+  'without scopedSplit': {delegation: on('scopedSplit'), rows: ['accept', 'share']},
+  'without optionalChecks': {delegation: on('optionalChecks'), rows: ['share']},
+  'without integrate': {delegation: on('integrate'), rows: ['accept']},
   'delegation off, with stored switches and grants': {delegation: {...on(), enabled: false}, grants: ['pushBranch', 'integrate'], timer: true},
-  'one grant': {delegation: on(), grants: ['pushBranch'], rows: ['run', 'accept', 'share'], named: git('pushBranch')},
-  'some grants': {delegation: on(), grants: ['createBranch', 'integrate'], rows: ['run', 'accept', 'share'], named: git('createBranch')},
-  'all grants': {delegation: on('integrate'), grants: ['createBranch', 'pushBranch', 'openReview', 'integrate'], rows: ['run', 'accept'], named: git('createBranch', 'openReview', 'pushBranch')},
+  'one grant': {delegation: on(), grants: ['pushBranch'], rows: ['accept', 'share'], named: git('pushBranch')},
+  'some grants': {delegation: on(), grants: ['createBranch', 'integrate'], rows: ['accept', 'share'], named: git('createBranch')},
+  'all grants': {delegation: on('integrate'), grants: ['createBranch', 'pushBranch', 'openReview', 'integrate'], rows: ['accept'], named: git('createBranch', 'openReview', 'pushBranch')},
   'a plan at milestones': {plans: ['milestones'], named: ['accept plan', 'own_work approach', 'share plan'], timer: true},
   'a plan at every step': {plans: ['every_step']},
   'mixed plans': {plans: ['milestones', 'every_step']},
   'only ended plans': {plans: ['milestones', 'every_step'], planState: 'completed', timer: true},
   'every decision waits': {plans: ['milestones'], minutes: null, named: ['accept plan', 'own_work approach', 'share plan']},
   'a plan with a lead': {delegation: on(), plans: ['milestones'], lead: true, rows: ['accept', 'share']},
-  'archived': {delegation: on(), status: 'archived', rows: ['run', 'accept', 'share']},
+  'archived': {delegation: on(), status: 'archived', rows: ['accept', 'share']},
 };
 const rooms: Record<string, {id: string; plans: string[]}> = {};
 
@@ -138,13 +138,16 @@ it.each(Object.entries(CASES))('allows nothing new in a room with %s', async (ti
   expect(room.decideAfterMinutes).toBe(c.timer ? 60 : null);
 });
 
+async function seat(roomId: string, handle: string, n: number) {
+  const model = await store.createModel({name: `${handle} ${randomUUID().slice(0, 8)}`, providerRef: 'mock', model: String(n)});
+  await runners.register(model.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features: ['dispatch', 'task-handoff', 'execution-timing', 'criteria-status', 'external-checks', 'check-gates', 'finish-integration'], instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  return {target: model.executionTarget.slice(7), model: model.id, id: (await store.addParticipant(roomId, {modelId: model.id, handle: `${handle}${randomUUID().slice(0, 6)}`, displayName: handle, position: n})).id};
+}
 const outputs = [{kind: 'branch', repository: REPO, branch: 'work/fair'}, {kind: 'commit', repository: REPO, branch: 'work/fair', commit: 'a'.repeat(40)}];
 async function reviewed(roomId: string, planId?: string, repository = REPO) {
   const seats: {target: string; id: string}[] = [];
   for (const [n, handle] of ['builder', 'checker'].entries()) {
-    const model = await store.createModel({name: `${handle} ${randomUUID().slice(0, 8)}`, providerRef: 'mock', model: String(n)});
-    await runners.register(model.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features: ['dispatch', 'task-handoff', 'execution-timing', 'criteria-status', 'external-checks', 'check-gates', 'finish-integration'], instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: []});
-    seats.push({target: model.executionTarget.slice(7), id: (await store.addParticipant(roomId, {modelId: model.id, handle: `${handle}${randomUUID().slice(0, 6)}`, displayName: handle, position: n})).id});
+    seats.push(await seat(roomId, handle, n));
   }
   const spec = WorkItemCreate.parse({title: 'Fair page', brief: 'A page.', acceptance: ['It builds'], makerId: seats[0]!.id, reviewerIds: [seats[1]!.id], planFirst: true,
     finishInstruction: 'Merge the accepted branch into next and report the checks.', finishTarget: {kind: 'repository', repository, branch: 'next'}});
@@ -195,4 +198,26 @@ it('keeps what was done before readable, and removes the old settings', async ()
   expect((await pool.query("SELECT detail FROM work_plan_events WHERE detail->>'title'='Plan' LIMIT 1")).rows).toEqual([{detail: {title: 'Plan'}}]);
   const old = await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name IN ('rooms','work_plans') AND column_name IN ('delegation','standing_grants','autonomy')");
   expect(old.rowCount).toBe(0);
+});
+
+// The Run row also replaces a busy reviewer, which 0.4.5 never did: an upgraded room asks, a new Balanced room does it.
+const active = Object.keys(CASES).filter(t => CASES[t]!.status !== 'archived');
+it.each([...active, 'a new Balanced room'])('replaces a busy reviewer only in a new Balanced room: %s', async title => {
+  const roomId = rooms[title]?.id ?? (await store.createRoom({title, mode: 'collaborative', limits: {}, authorization: {level: 'balanced', rows: {}}})).id;
+  const [maker, checker] = [await seat(roomId, 'builder', 0), await seat(roomId, 'checker', 1)], spare = await seat(roomId, 'spare', 2);
+  const other = await store.createRoom({title: 'Other work', mode: 'collaborative', limits: {}});
+  const busy = await store.addParticipant(other.id, {agentId: checker.model});
+  const elsewhere = await store.work.create(other.id, WorkItemCreate.parse({title: 'Other', brief: 'Read it', acceptance: ['Read'], playbook: 'review', reviewerIds: [busy.id]}));
+  expect((await runners.claim(checker.target, randomUUID())).work).toBeTruthy();
+  const {id} = await store.work.create(roomId, WorkItemCreate.parse({title: 'Fair page', brief: 'A page.', acceptance: ['It builds'], makerId: maker.id, reviewerIds: [checker.id]}));
+  const w = (await runners.claim(maker.target, randomUUID())).work as RemoteWork, lease = {runId: w.lease.runId, fencingToken: w.lease.fencingToken};
+  await runners.event(maker.target, EventPost.parse({...lease, sequence: 1, event: {type: 'turn_result', result: {type: 'ready_for_review', summary: 'Built.', checks: '', outputs} as TurnResultInput}}));
+  await runners.complete(maker.target, CompletePost.parse({...lease, status: 'succeeded', text: 'Synthetic reply'}));
+  await pool.query("UPDATE work_turns SET created_at=now()-interval '3 minutes' WHERE work_item_id=$1 AND stage='review'", [id]);
+  await pool.query("UPDATE execution_allocations SET created_at=now()-interval '3 minutes' WHERE instance_id=$1", [checker.model]);
+  await store.tasks.tick();
+  const {item, events} = await store.work.get(id), replaced = events.some(e => e.detail.what === 'reviewer_replaced');
+  for (const done of [id, elsewhere.id]) await store.work.decide(done, 'stop', '');
+  expect({state: item.state, reviewers: item.reviewerIds, replaced}).toEqual(rooms[title]
+    ? {state: 'waiting_for_you', reviewers: [checker.id], replaced: false} : {state: 'queued', reviewers: [spare.id], replaced: true});
 });

@@ -29,10 +29,8 @@ INSERT INTO "authorization_exceptions" ("room_id","row","target","allowed_by")
 	FROM "work_plans" p JOIN "rooms" r ON r."id" = p."room_id", (VALUES ('accept','plan:'), ('share','plan:'), ('own_work','approach:')) v("row","kind")
 	WHERE r."delegation"->>'enabled' IS DISTINCT FROM 'true' AND p."state" NOT IN ('completed','stopped')
 		AND NOT EXISTS (SELECT 1 FROM "work_plans" o WHERE o."room_id" = p."room_id" AND o."state" NOT IN ('completed','stopped') AND o."autonomy" <> 'milestones');--> statement-breakpoint
-UPDATE "rooms" r SET "authorization_level" = 'careful', "authorization_rows" = '{"own_work":"ask","delete":"ask"}'::jsonb
-	|| CASE WHEN r."delegation"->>'enabled' = 'true' AND coalesce(r."delegation"->>'extendLimits','true') = 'true' AND coalesce(r."delegation"->>'retryFailure','true') = 'true'
-		AND coalesce(r."delegation"->>'repeatFinding','true') = 'true'
-		AND NOT EXISTS (SELECT 1 FROM "work_plans" p WHERE p."room_id" = r."id" AND p."lead_id" IS NOT NULL AND p."state" NOT IN ('completed','stopped')) THEN '{}'::jsonb ELSE '{"run":"ask"}'::jsonb END
+-- Run also replaces a busy agent, which no room allowed before: it asks until the owner chooses.
+UPDATE "rooms" r SET "authorization_level" = 'careful', "authorization_rows" = '{"own_work":"ask","run":"ask","delete":"ask"}'::jsonb
 	|| CASE WHEN r."delegation"->>'enabled' = 'true' AND coalesce(r."delegation"->>'acceptReview','true') = 'true' AND coalesce(r."delegation"->>'optionalChecks','true') = 'true'
 		THEN '{"accept":"automatic"}'::jsonb ELSE '{}'::jsonb END
 	|| CASE WHEN r."delegation"->>'enabled' = 'true' AND coalesce(r."delegation"->>'integrate','true') = 'true' THEN '{"share":"automatic"}'::jsonb ELSE '{}'::jsonb END,
