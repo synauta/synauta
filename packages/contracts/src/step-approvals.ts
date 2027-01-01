@@ -27,7 +27,7 @@ export const StepFacts = z.strictObject({
   // Only the connector can establish these facts. A missing proof always asks.
   proof: z.strictObject({
     binding: EntityId, item: EntityId,
-    rule: z.enum(['file', 'command']),
+    rule: z.enum(['file', 'command', 'local']),
   }).optional(),
 });
 export type StepFacts = z.infer<typeof StepFacts>;

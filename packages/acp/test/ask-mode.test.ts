@@ -32,23 +32,22 @@ async function turn(kind: 'claude' | 'codex' | 'hermes' | 'custom', flags: strin
   return {chosen: events.filter(e => e.type === 'mode').map(e => `${e.option}:${e.value}`), session: events.filter(e => e.type === 'session').at(-1)!, unconfirmed: reports.some(r => r.summary === UNCONFIRMED)};
 }
 
-it.each([['claude', 'mode:auto', 'mode:default'], ['claude', 'mode:bypassPermissions', 'mode:default'], ['codex', 'mode:agent', 'mode:read-only'], ['codex', 'mode:workspace-write', 'mode:read-only'],
-  ['hermes', 'edit_approval_policy:session', 'edit_approval_policy:ask']] as const)('puts a looser %s session (%s) in its asking mode', async (kind, from, to) => {
+it.each([['claude', 'mode:auto', 'mode:default'], ['claude', 'mode:bypassPermissions', 'mode:default'], ['hermes', 'edit_approval_policy:session', 'edit_approval_policy:ask']] as const)('puts a looser %s session (%s) in its asking mode', async (kind, from, to) => {
   const result = await turn(kind, ['--mode=' + from]);
   expect(result).toMatchObject({chosen: [to], unconfirmed: false});
-  expect(JSON.stringify(result.session.meta ?? null)).toBe(kind === 'claude' ? '{"claudeCode":{"options":{"settings":{"permissions":{"ask":["Bash","Read","Edit"]}}}}}' : 'null');
+  expect(JSON.stringify(result.session.meta ?? null)).toBe(kind === 'claude' ? '{"claudeCode":{"options":{"settings":{"env":{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR":"1"},"permissions":{"ask":["Bash","Read","Edit"],"deny":["EnterWorktree"]}}}}}' : 'null');
 });
 it.each(['--resume', '--load'])('does the same when the session is reopened (%s)', async flag => {
   await turn('claude', [flag, '--mode=mode:auto']);
   const again = await turn('claude', [flag, '--mode=mode:auto']);
   expect(again).toMatchObject({chosen: ['mode:default', 'mode:default'], unconfirmed: false, session: {method: flag === '--resume' ? 'session/resume' : 'session/load', meta: {claudeCode: {}}}});
 });
-it.each([['claude', ['--mode=mode:plan'], true], ['codex', ['--mode=mode:permission-profile:strict'], true], ['codex', ['--mode=mode:read-only'], false], ['claude', [], true], ['custom', ['--mode=mode:auto'], false]] as const)(
+it.each([['claude', ['--mode=mode:plan'], true], ['codex', ['--mode=mode:agent'], false], ['codex', ['--mode=mode:read-only'], false], ['claude', [], true], ['custom', ['--mode=mode:auto'], false]] as const)(
   'never changes another mode of %s (%s), and says when asking is not confirmed', async (kind, flags, unconfirmed) => {
     expect(await turn(kind, [...flags])).toMatchObject({chosen: [], unconfirmed});
   });
 it('says so when the program keeps its looser mode', async () => {
-  expect(await turn('codex', ['--mode=mode:agent', '--keeps-mode'])).toMatchObject({chosen: ['mode:read-only'], unconfirmed: true});
+  expect(await turn('claude', ['--mode=mode:auto', '--keeps-mode'])).toMatchObject({chosen: ['mode:default'], unconfirmed: true});
 });
 it('leaves a session alone that is no work item or is answered in the terminal', async () => {
   expect((await turn('claude', ['--mode=mode:auto'], 'synauta', false)).chosen).toEqual([]);

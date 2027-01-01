@@ -142,7 +142,6 @@ async function handle(message) {
         process.stderr.write(process.env.LOCAL_MARKER);
         write({id,error:{code:-32000,message:process.env.LOCAL_MARKER+' '+process.env.CODEX_HOME}});return;
       }
-      if(input.startsWith('This step was not approved')){text(params.sessionId,'Went on without it');write({id,result:{stopReason:'end_turn'}});return;}
       if(mode==='refuse'){write({id,error:{code:-32000,message:'Authentication required'}});return;}
       text(params.sessionId,mode==='error'?JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'x' model is not supported."}}):'ok');
       write({id,result:{stopReason:'end_turn'}});return;
@@ -231,11 +230,10 @@ async function handle(message) {
       }
       text(params.sessionId,'Asked.');
     } else if(requested.includes('fixture:two-steps')) {
-      // Claude Code asks for several steps at once; Codex ends its prompt when one is declined.
+      // Claude Code asks for several steps at once.
       const ask=id=>request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:id,title:id},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       const answers=await Promise.all([ask('first'),ask('second')]);
-      if(answers.some(a=>a.outcome.optionId!=='yes')){session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
-      text(params.sessionId,'Both done');
+      text(params.sessionId,answers.map(a=>a.outcome.optionId).join());
     } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const signIn={tool:'Example',flow:'device',url:'https://example.com/private-marker',code:'ZXCV-5678'};
