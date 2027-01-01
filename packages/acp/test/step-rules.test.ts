@@ -251,14 +251,15 @@ it('asks when a git command or a search would take up sign-in data that the comm
   await expectRule('local','git status','git diff src/note.txt','git diff --cached -- src');
   git('rm','-rfq','--cached','data');await rm(at('data'),{recursive:true});
   await expectRule('local','git add -A && git commit -m Update');
-  await put('src/node_modules/sign-in.txt');
-  await expectRule(undefined,'grep -rn synthetic src','rg synthetic src',"rg -g '*.txt' synthetic src");
+  await put('src/node_modules/passwords.md');
+  await expectRule(undefined,'grep -rn synthetic src','rg synthetic src',"rg -g '*.md' synthetic src");
   await expectRule('local','grep -rn --exclude-dir=node_modules synthetic src','grep synthetic src/note.txt');
   await put('.gitignore','node_modules/\n');
   await expectRule('local','rg synthetic','rg synthetic src');
   await expectRule(undefined,'grep -rn synthetic src',"rg -g '*.txt' synthetic src",'rg synthetic src/node_modules');
   await rm(at('src/node_modules'),{recursive:true});
-  for(const path of ['src/secrets/live.txt','src/auth.json']){await put(path);await expectRule(undefined,'rg synthetic','grep -r synthetic src','git add src');await rm(at(path));}
+  for(const path of ['src/secrets/live.txt','src/auth.json','src/passwords.md','src/credentials.html']){await put(path);await expectRule(undefined,'rg synthetic','grep -r synthetic src','git add src');git('add','-f',path);await expectRule(undefined,'git diff --cached');git('rm','-fq','--cached',path);await rm(at(path));}
+  for(const path of ['src/password-field.tsx','src/guide.md']){await put(path);await expectRule('local','rg synthetic','grep -r synthetic src','git add src');}
   await put('.env.local');
   await expectRule('local','rg synthetic');await expectRule(undefined,'grep -r synthetic .',"rg -g '.env*' synthetic");
   await put('.gitignore','!.env.local\n');await expectRule(undefined,'rg synthetic');

@@ -39,8 +39,8 @@ function parse(command: string): Word[][] | null {
   return parts.every(words => words.length) ? parts : null;
 }
 
-/** Whether a file met on the way, not named in the command, may hold sign-in data. Program text and documents may have such names. */
-const hidesData = (path: string) => !/\.([cm]?[jt]sx?|py|rs|go|md|sql|css|html|example|license)$/i.test(path)
+/** Whether a file met on the way, not named in the command, may hold sign-in data. Only program text and the usual .env.example may have such names. */
+const hidesData = (path: string) => !/\.([cm]?[jt]sx?|py|rs|go|sql|css)(\.license)?$|(^|\/)\.env\.example$/i.test(path)
   && (path.split('/').some(part => sensitive(part.replace(/^\./, ''))) || /(login|auth(?!or)|session|key)[\w-]*(\.(json|ya?ml|toml|txt|ini))?$/i.test(path));
 /** Whether the changed files that a git command takes up are all ordinary. Git says which they are, also for a folder or no path. */
 const ordinaryChanges = async (copy: Copy, git: Git, paths: string[], untracked: boolean) =>
