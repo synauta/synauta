@@ -3,7 +3,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { approvalDisplay, type StepApproval, type WorkItem } from '@synauta/contracts';
+import { approvalDisplay, stepRows, type StepApproval, type StepFacts, type WorkItem } from '@synauta/contracts';
+import { permissionText } from '../src/permission-text.js';
 import { ApiError } from '../src/api.js';
 import { DecisionCardView } from '../src/decision-card.js';
 import { RecordedSteps, MissedSteps, PermissionNote, permissions } from '../src/permission-card.js';
@@ -120,4 +121,52 @@ it('says which row asks, keeps several one-time choices under their own names, a
   expect(turn).not.toContain('>Allow once<'); expect(turn).not.toContain('Only this step is done');
   expect(turn).toContain('it may cover more than this one step');
   expect(card({...command, detail: ''})).toContain('The program sent only this title.');
+});
+
+const words = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&[a-z#0-9]+;/g, ' ');
+/** What is left of a card after the agent's words, commands, names and Synauta's own name. */
+const leftover = (html: string, item: StepApproval) => [item.title, item.detail, item.agentName, item.itemTitle, item.itemCode, item.repository, item.facts?.target, item.facts?.agentReason, 'Synauta']
+  .filter((s): s is string => Boolean(s)).reduce((text, s) => text.split(s).join(' '), words(html));
+const risky = {...command, facts: {...facts, kind: 'delete' as const, target: 'reports/old.csv', reversible: false, proof: undefined}, row: 'delete' as const, rowValue: 'ask' as const, allow: []};
+const unrecognised = {...command, facts: {...facts, kind: 'unknown' as const, target: null, proof: undefined}, row: null, allow: []};
+it('is in Chinese in a room with a Chinese language, keeping the agent’s words, and in English elsewhere', () => {
+  for (const item of [command, risky, unrecognised]) {
+    const zh = card({...item, language: 'zh-CN'});
+    expect(zh).toContain('lang="zh-CN"'); expect(zh).toContain('代理怎么说'); expect(zh).toContain('可能出什么问题'); expect(zh).toContain('允许这一步吗？');
+    expect(leftover(zh, item).match(/[A-Za-z]{2,}/g), item.facts?.kind).toBeNull();
+    expect(card({...item, language: 'fr'})).toContain('What could go wrong');
+  }
+  const zh = card({...command, language: 'zh', rowValue: 'ask', allow: []});
+  expect(zh).toContain('“在自己的分支或副本里工作，并提交审查”设为先问你。'); expect(zh).toContain('Check that the tests still pass'); expect(zh).toContain('cd /workspace/copy &amp;&amp; pnpm test');
+});
+it('says in one sentence what could go wrong for each kind of step, and that Synauta cannot tell for an unrecognised one', () => {
+  for (const kind of Object.keys(stepRows) as StepFacts['kind'][]) {
+    const text = card({...command, facts: {...facts, kind}}), wrong = permissionText().card.wrong[kind];
+    expect(text.indexOf(wrong), kind).toBeGreaterThan(text.indexOf('What could go wrong'));
+  }
+  expect(card(unrecognised)).toContain('Synauta cannot say, so read the exact step before you allow it.');
+  expect(card(risky)).toContain('What is deleted may be impossible to get back.');
+});
+it('names the risk at the top in words, and then Allow once is not the main button', () => {
+  const top = (text: string) => text.slice(0, text.indexOf('waits for you'));
+  const cases: [StepApproval, string][] = [[risky, 'It deletes something. It cannot be undone.'], [unrecognised, 'Synauta does not recognise this step.'],
+    [{...command, facts: {...facts, kind: 'edit', reversible: false}}, 'It cannot be undone.'], [{...command, facts: {...facts, kind: 'send'}}, 'It sends a message or publishes.'],
+    [{...command, facts: {...facts, kind: 'permissions'}}, 'It changes permissions.'], [step('s8', 'i1'), 'Synauta does not recognise this step.']];
+  for (const [item, said] of cases) {
+    const text = card(item);
+    expect(top(text)).toContain('Risky step.'); expect(top(text)).toContain(said);
+    expect(text).toMatch(/<button[^>]*class="danger-outline"[^>]*>Allow once</); expect(text).not.toMatch(/class="primary"[^>]*>Allow once/);
+  }
+  for (const item of [command, {...command, facts: {...facts, kind: 'push' as const}}]) {
+    const text = card(item);
+    expect(text).not.toContain('Risky step'); expect(text).toMatch(/class="primary"[^>]*>Allow once</);
+  }
+  expect(card({...risky, language: 'zh-CN'})).toMatch(/有风险的步骤。.*它会删除东西。它无法撤销。.*等你决定.*class="danger-outline"[^>]*>允许一次</s);
+});
+it('says in the card’s language when an answer came too late or may not have arrived', () => {
+  const late = new ApiError(409, 'step_approval_closed', {error: 'step_approval_closed', message: 'The agent stopped waiting before you answered.'});
+  expect(closedText(late, permissionText('zh-CN'))).toBe('请求已结束，这次提交的回答没有生效。');
+  expect(closedText(late, permissionText('fr'))).toBe('The agent stopped waiting before you answered.');
+  expect(permissionText('zh').card.failed('Connection unavailable. Please try again.')).toBe('没能确认你的回答是否已送达。请再试一次。');
+  expect(permissionText().card.failed('Connection unavailable. Please try again.')).toBe('Connection unavailable. Please try again.');
 });

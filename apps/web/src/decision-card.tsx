@@ -4,6 +4,7 @@ import { navigate } from './work-navigation.js';
 import type { ReactNode } from 'react';
 import { CardHelp, CardOptions, LongText, type CardOption } from './owner-card.js';
 import type { AdvisorInput, WorkItem } from '@synauta/contracts';
+import { permissionText, type PermissionText } from './permission-text.js';
 
 type DecisionCard = NonNullable<WorkItem['decision']>;
 type Action = DecisionCard['options'][number]['action'];
@@ -49,17 +50,18 @@ export function DecisionCardView({roomId, card, busy, note, choose, requireAnswe
  * `ownerOnly` holds what only the owner may see and use, such as a sign-in page and its code: it is rendered here and
  * nowhere else, never in messages, answers or an agent's text.
  */
-export function DecisionFrame({kind, id, roomId, decisionId, pending = true, children, evidence, ownerOnly, busy, step}: {
+export function DecisionFrame({kind, id, roomId, decisionId, pending = true, children, evidence, ownerOnly, busy, step, words = permissionText().frame}: {
   kind: Extract<AdvisorInput, {op: 'ask'}>['target']['kind']; id: string; roomId: string;
   decisionId?: string | undefined; pending?: boolean; evidence?: ReactNode; ownerOnly?: ReactNode; children?: ReactNode; busy: boolean; step: string;
+  /** The frame's own words, in the card's language. */ words?: PermissionText['frame'];
 }) {
   const key = [kind, id, decisionId ?? id].join('/');
   return <div className="owner-decision" data-decision={key} key={key}>
-    {pending && <><strong className="card-step">Needs you · {step}</strong>{evidence}</>}
+    {pending && <><strong className="card-step">{words.needsYou} · {step}</strong>{evidence}</>}
     {ownerOnly && <div className="card-owner-only">{ownerOnly}</div>}
     {children}
-    {busy && <span role="status">Saving decision…</span>}
-    <CardHelp kind={kind} roomId={roomId} id={id} pending={pending}/>
+    {busy && <span role="status">{words.saving}</span>}
+    <CardHelp kind={kind} roomId={roomId} id={id} pending={pending} words={words}/>
   </div>;
 }
 

@@ -67,6 +67,8 @@ export const StepApprovalView = z.strictObject({
   id: EntityId,
   roomId: EntityId,
   roomTitle: z.string(),
+  /** The room's briefing language, for the card's own words. */
+  language: z.string().default('en'),
   runId: EntityId,
   participantId: EntityId,
   agentName: z.string(),

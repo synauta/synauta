@@ -14,7 +14,7 @@ import { allows, closeSteps, lapseSteps, STEP_OVER } from './step-records.js';
 
 type Row = Record<string, unknown>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
-const columns = `s.*,r.title AS room_title,r.repository_binding_id,r.authorization_level,r.authorization_rows,b.name AS repository_name,p.display_name AS agent_name,i.id AS item_id,i.title AS item_title,work_code(s.room_id,i.ref) AS item_code`;
+const columns = `s.*,r.title AS room_title,r.briefing_language,r.repository_binding_id,r.authorization_level,r.authorization_rows,b.name AS repository_name,p.display_name AS agent_name,i.id AS item_id,i.title AS item_title,work_code(s.room_id,i.ref) AS item_code`;
 const joins = `step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id LEFT JOIN repository_bindings b ON b.id=r.repository_binding_id
   LEFT JOIN LATERAL (SELECT w.work_item_id AS id,wi.title,wi.ref FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN work_turns w ON w.task_id=a.task_id JOIN work_items wi ON wi.id=w.work_item_id WHERE q.id=s.run_id LIMIT 1) i ON true`;
 /** Why a request can no longer be answered, for the owner who tried. */
@@ -45,7 +45,7 @@ const rowValue = (row: Row) => {
 function view(row: Row): StepApproval {
   const options = row.options as Stored[], facts = options[0]?.facts;
   // The program's own always-allow is not offered: Synauta could neither list nor withdraw it.
-  return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, runId: row.run_id, participantId: row.participant_id,
+  return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, language: row.briefing_language ?? 'en', runId: row.run_id, participantId: row.participant_id,
     agentName: row.agent_name, title: row.title, detail: row.detail, options: programOptions(options).filter(o => o.kind !== 'allow_always'),
     repository: row.repository_name ?? null, allow: scopes(row), rowValue: rowValue(row),
     ...facts ? {facts,row:stepRows[facts.kind]} : {}, status: row.status, optionId: row.option_id ?? null,
