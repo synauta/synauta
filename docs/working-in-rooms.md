@@ -178,7 +178,8 @@ Differences that come from the integration, not the agent:
   model or effort in a room, set it in the agent's own settings, or in the
   adapter's options where it has them.
 - **Permission mode is the adapter's default**, not the one you might choose in
-  the app. With **Approvals in Synauta**, prompts that the mode still raises
+  the app. Since 0.4.6, with **Approvals in Synauta**, a work item starts in the mode in
+  which the program [asks](agent-setup.md#approvals). With **Approvals in Synauta**, prompts that the mode still raises
   come to you in Synauta.
 - **The prompt is larger.** A room turn carries the room's instructions, rules
   and the work item; Claude also loads the room tools before it can submit a
@@ -238,7 +239,9 @@ results. Each option is a button with what happens after you choose it. When you
 answer is saved, the card leaves the room and the Inbox, and the next one opens.
 When it cannot be saved, the card stays.
 
-A step that an agent wants to do shows the exact step and how long you have. Some
+A step that an agent wants to do has a
+[permission card](work-items.md#permission-for-a-single-step) in plain words, with the
+exact step and how long you have. Some
 programs do not say how long they wait; the card says so. When nobody answers in
 time, the step is not done and **Allow** disappears. You can then have the agent
 ask again, refuse the step or stop the work. The item's history shows what

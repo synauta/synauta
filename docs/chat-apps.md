@@ -26,8 +26,8 @@ messages and files. Check its data handling before connecting it.
    Decline if you do not recognize the site.
 4. Select just the rooms needed. All three extra permissions start off.
    **Start plans** lets the assistant start or resume work. **Accept work**
-   lets it accept proposals and results. Starting a planner's proposal, a plan
-   with a lead or a milestones plan requires both. **Create rooms** lets it
+   lets it accept proposals and results. Confirming a plan's goal, or starting
+   work in a room that accepts reviewed work by itself, requires both. **Create rooms** lets it
    choose a template and repository. Select which agents and exact Contitext
    projects it can use. You must choose a room or allow creation.
 5. Approve and return to the app. In Grok Bot, attach the connector with
@@ -37,16 +37,16 @@ messages and files. Check its data handling before connecting it.
 ## Try a plan
 
 Ask the app to show the room and find a planner's handle. For example,
-“Ask the planner in Garden to propose a picnic plan. Show me the items and
-wait for my decision.” After checking the proposal, tell the app whether to
-revise or start it. Ask it to check progress again and show you the result.
+“Ask the planner in Garden to propose a picnic plan. Show me the goal page and
+wait for my decision.” Another agent reviews the plan first. Then tell the app whether to
+revise it, or to confirm and start. Ask it to check progress again and show you the result.
 
 | Tool | Use |
 | --- | --- |
 | `rooms` | List, show or create. Creation requires a title and template. Choose collaborative mode for plans. Only you can change settings or membership afterwards. |
 | `room_choices` | Use `options` for agents and repositories, `templates` for templates or `projects` for project names. |
 | `inbox` | Show pending decisions across granted rooms or one room. Use page numbers for more. |
-| `propose_plan` | Supply room, planner and goal as text. |
+| `propose_plan` | Supply room, planner, goal as text and optionally a reviewer. |
 | `plans` | Show, revise, edit items, start, pause, resume, stop, answer or accept a plan. |
 | `work` | List, show, start, guide, note, answer, send back, ask again, stop or accept an item. |
 | `watch` | Read one plan, item or room now. Repeat after ten seconds while running. Pass known wait ids in `seen` to skip those decisions. |
