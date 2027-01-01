@@ -34,7 +34,8 @@ A code is only a name. It gives nobody access.
 - **Make and review.** A maker does the work and reports where the output is
   (see [Outputs](#outputs)). A reviewer checks it against the brief and its
   acceptance criteria and either approves or requests changes with findings. Changes start the maker's next round. When the reviewer approves,
-  the item waits for you: **Ready for you**.
+  the item is accepted or waits for you (**Ready for you**), as the room's
+  [table](#what-a-room-may-do-by-itself) says.
 - **Review.** One or two reviewers check existing work in turn.
 
 The room's [rules](room-rules.md) reach the maker and reviewer with every turn;
@@ -76,7 +77,8 @@ a row, or a limit is reached (rounds 4, turns 12, three hours of execution by
 default, and a cost limit for metered agents only if you set one; see
 [guards for time and cost](guards.md)). Waiting for you or for an offline agent
 does not use execution time. An item in a plan also stops at the plan's
-allowance.
+allowance. Where the room allows it, [rules](#rules-before-you-are-asked) settle
+the routine stops without you.
 
 **Accept work item** requires a completed maker turn that submitted this item
 for review. For a review-only item, the submission is a completed verdict.
@@ -268,8 +270,8 @@ item shows at most 80 reports: current ones first, failing and pending before
 passing, the most recently read first. The page says how many it leaves out and
 how many of those are current.
 
-Everything shown is what agents reported: Synauta does not contact
-the checks' systems. The reviewer receives the maker's checks with the work,
+What is shown is what agents reported, except for the GitHub Actions results that
+Synauta [reads itself](#rules-before-you-are-asked). The reviewer receives the maker's checks with the work,
 and the maker the reviewer's with the findings.
 
 External checks need 0.4.2 connectors and server (`external-checks` feature).
@@ -300,9 +302,8 @@ normal completion unless its latest report is **passing** and current. These
 block:
 
 - failing, cancelled and pending checks;
-- unavailable checks: the agent could not read the check's system. Synauta
-  never contacts it, so an unavailable provider blocks like a pending check
-  until an agent reads it again or the owner waives it;
+- unavailable checks: the agent could not read the check's system. This blocks
+  like a pending check until an agent reads it again or the owner waives it;
 - a stale report, even a passing one (see the rules above): a pass on an
   different commit, or an unconfirmed revision after resubmission;
 - a report whose commit is unknown (a shortened id).
@@ -426,9 +427,18 @@ rows if you want. A new room starts at Balanced.
 | Send messages to other people or publish | Ask me | Ask me | Ask me | The agent's program, by asking first |
 | Delete data or change permissions | Not allowed | Ask me | Ask me | The agent's program, by asking first |
 
-Where the agent makes a row hold, Synauta can only tell it and check its report,
-so use the service's own protection too. The table gives an agent's program no
-permission. Passwords, sign-ins and codes always stay with you.
+Room settings mark each row with who makes it hold:
+
+- **Enforced**: Synauta does it itself, or does not.
+- **Program asks**: the step waits for your answer, but only if the agent's program asks.
+- **Told only**: Synauta can only tell the agent and check its report. An agent with its
+  own account can push, for example. Use the service's own protection too, such as
+  protected branches, or do not give the agent that access.
+
+For an agent's program, the table allows only the
+[ordinary steps](#permission-for-a-single-step) of the first row. Passwords, sign-ins
+and codes always stay with you. A room from before 0.4.6 keeps asking until you choose a
+level: see [Upgrade to 0.4.6](upgrading.md#upgrade-to-046).
 
 **Automatic** never means unchecked. Work is accepted only when every criterion
 is met and no required check blocks. A finish starts only when its instruction
@@ -467,12 +477,85 @@ assistants cannot. The API is `authorization` (`level`, `rows`) in
 `POST /v1/rooms/{id}/authorization-exceptions` (`row`, `target`, `version`) and
 `DELETE /v1/rooms/{id}/authorization-exceptions/{exception}`.
 
+## Permission for a single step
+
+Agents' programs ask before some commands, file changes and other tools. Synauta
+answers what the table allows. The rest comes to you as a card, in the room and in the
+**Inbox**. The card shows, in this order:
+
+1. what the agent says, marked as its own words, or that it gave no reason;
+2. what Synauta found: the action, its target, whether it can be undone, what could go
+   wrong and why it asks;
+3. what happens if you refuse;
+4. the exact command or change, closed until you open it.
+
+A risky step says so at the top, for example when it deletes, publishes, installs a
+package or pushes to a shared branch. So does a step that Synauta does not recognise: it
+never calls such a step safe. The agent's words never decide whether a step is allowed.
+
+**Your answer.** **Allow once** covers this step only. For a test or build command of the
+room's repository, two more answers cover repeats:
+
+- **Allow for this work item**: the same command runs without asking until the item ends.
+- **Allow in this room**: it runs without asking in every item of this repository, until
+  you withdraw it.
+
+These commands are `test`, `run test` and `run build` of `npm`, `pnpm` and `yarn`, and
+`pnpm build` and `yarn build`, exactly as written. A test or build runs the project's code
+and can do whatever that code does. You can also allow them on a plan's
+[goal page](work-plans.md#the-goal-page). **Room settings → What you allowed** lists
+everything that you allowed, and **Withdraw** ends it.
+
+**What does not ask.** When the first row is Automatic and the room has a repository,
+Synauta allows these once each, and the item's history shows the rule:
+
+- reading or changing an ordinary file in the item's own copy;
+- a test or build command that you allowed;
+- a [short list](agent-setup.md#approvals) of reading and local git commands in that copy.
+
+A path or link that leaves the copy, a file whose name suggests sign-in data, the
+agent's own settings and a command joined to another one that is not allowed all ask.
+
+**What Synauta does not see.** It can check only the steps that a program asks about.
+**Codex** works in its own sandbox, and **Hermes** asks only before file changes, so
+Synauta does not see most of their steps. Both can read files outside the item's copy
+without a question. Claude Code asks before each command, file read and file change. What
+each program does is under [Approvals](agent-setup.md#approvals). Keep what an agent must
+not reach out of its account's reach.
+
+## Rules before you are asked
+
+Where **Retry, replace an agent, extend an item within the plan's total** is Automatic,
+Synauta settles these without you and without waking an agent. Where it asks, they come
+to you.
+
+- **A busy reviewer.** When a review has not started and its reviewer has been busy for
+  two minutes, a free agent takes it, once per round. It is never the maker, and has
+  another model where possible. If nobody is free, the review waits.
+- **A failed turn** runs again once. It waits for you when a step in it was refused or
+  not answered.
+- **A used-up limit** is extended once, within the plan's total. An item outside a plan
+  asks.
+- **A repeated finding** goes back to the maker once.
+- **Pending GitHub Actions checks.** The turn ends, and Synauta reads the results for up
+  to 30 minutes. This does not use the plan's working time.
+- **The same content after a merge.** When the merged commit has the same files as the
+  accepted one, the passed checks still count, after Synauta compared both on GitHub.
+
+For the last two, and before it repeats a failed finish, the server reads GitHub's public
+API without credentials. It sends the repository's name and the commit or pull request.
+It cannot read a private repository or another system: there the agent reports the
+checks itself, also on the merged commit.
+
+The item's history shows each rule that was applied. What no rule settles goes to the
+plan's [lead](work-plans.md#the-plans-lead), if it has one, or to you.
+
 ## Integrating accepted work
 
 An item, or a plan item, with a finish instruction can also carry a finish
 target: a repository and its integration branch. In 0.4.2 the only integration
 branch is `next`; `main` and `master` are refused, on the item and in any
-result. The target holds names only. Synauta never runs Git, never contacts the
+result. The target holds names only. Synauta never runs Git, never changes the
 repository and never receives the agent's or the repository's credentials: the
 agent integrates with its own tools.
 
@@ -525,7 +608,8 @@ whose URL or repository carries one; the room never links or shows a stored
 output URL with a credential.
 
 A push to an integration branch often runs no remote checks. When the
-integrated commit is the reviewed commit, or holds the same tree, the reviewed
+integrated commit is the reviewed commit, or Synauta
+[verified](#rules-before-you-are-asked) that it holds the same tree, the reviewed
 commit's checks still describe it. Otherwise the agent runs the required checks
 on the integrated commit and reports them, and the check gate decides as for
 any result.
@@ -582,7 +666,7 @@ A later `not_applicable` never replaces it, and the agent is told to read the
 result instead. The item's history lists what was settled and why
 (`checks_settled`), and the check shows it too.
 
-The server does not contact the check's system or run Git. It relies on the
+For this, the server does not contact the check's system or run Git. It relies on the
 owner's connector for the workflow, and on its own record from acceptance for the
 reading on the reviewed commit. That record holds what agents reported then; a
 finish cannot add to it.
