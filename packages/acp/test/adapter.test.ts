@@ -705,21 +705,18 @@ it('shows a Codex change and keeps a Hermes warning out of the agent’s words w
     else expect(asked[0]!.facts).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
   }
 });
-it('asks for one step at a time, and goes on when Codex ends its prompt at a refusal',async()=>{
-  for(const second of ['yes','no']){
-    await executor.close();
-    config.agents[0]!.setup={kind:'codex',name:'Example',memory:'shared'};
-    executor=new AcpExecutor({...config,approvals:'synauta'},deny);
-    await executor.start();
-    let open=0;const asked:string[]=[];
-    const result=await executor.execute({...work('fixture:two-steps'),features:['step-approvals' as const]},new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
-      expect(++open).toBe(1);asked.push(q.title);
-      await new Promise(resolve=>setTimeout(resolve,50));open--;
-      return {status:'selected',optionId:asked.length===2?second:'yes'};
-    });
-    expect(asked).toEqual(['first','second']);
-    expect(result.text).toBe(second==='yes'?'Both done':'Went on without it');
-  }
+it('asks the owner for one step at a time when a program asks for several at once',async()=>{
+  await executor.close();
+  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  let open=0;const asked:string[]=[];
+  const result=await executor.execute({...work('fixture:two-steps'),features:['step-approvals' as const]},new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    expect(++open).toBe(1);asked.push(q.title);
+    await new Promise(resolve=>setTimeout(resolve,50));open--;
+    return {status:'selected',optionId:asked.length===2?'no':'yes'};
+  });
+  expect(asked).toEqual(['first','second']);
+  expect(result.text).toBe('yes,no');
 });
 it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate launch and session copy',async kind=>{
   await executor.close();

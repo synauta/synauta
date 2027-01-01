@@ -5,15 +5,15 @@ import type {ClientConnection, SessionConfigOption} from '@agentclientprotocol/s
 
 const MODES: Record<string, {option: string; asks: string; looser: string[]}> = {
   claude: {option: 'mode', asks: 'default', looser: ['auto', 'acceptEdits', 'bypassPermissions']},
-  codex: {option: 'mode', asks: 'read-only', looser: ['workspace-write', 'agent', 'agent-full-access']},
   hermes: {option: 'edit_approval_policy', asks: 'ask', looser: ['workspace_session', 'session']},
 };
 export type Options = SessionConfigOption[] | null | undefined;
 
 /** Claude Code reads files inside its folder without asking, also in its asking mode. These session rules make it ask.
- * An "ask" rule wins over an "allow" rule of the user and never over a "deny" rule. */
+ * An "ask" rule wins over an "allow" rule of the user and never over a "deny" rule. Each command starts in the session's
+ * folder again, and no worktree replaces that folder, so Synauta knows where a command runs. */
 export const askRules = (source: string) => source === 'claude'
-  ? {_meta: {claudeCode: {options: {settings: {permissions: {ask: ['Bash', 'Read', 'Edit']}}}}}} : {};
+  ? {_meta: {claudeCode: {options: {settings: {env: {CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1'}, permissions: {ask: ['Bash', 'Read', 'Edit'], deny: ['EnterWorktree']}}}}}} : {};
 
 /** Whether the program itself reports the asking mode, after choosing it where the session had a looser one. Null: Synauta knows no such mode for it. */
 export async function askFirst(connection: ClientConnection, source: string, sessionId: string, options: Options, signal: AbortSignal): Promise<boolean | null> {

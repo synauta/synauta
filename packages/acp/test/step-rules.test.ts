@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {afterAll, beforeAll, expect, it} from 'vitest';
 import type {RequestPermissionRequest} from '@agentclientprotocol/sdk';
 import {stepRows} from '@synauta/contracts';
-import {itemCopy} from '../src/adapter.js';
+import {hookFolder, itemCopy} from '../src/adapter.js';
 import {type Copy} from '../src/item-copy.js';
 import {inspectStep, codexStart, STEP_SUPPORT} from '../src/own-tools.js';
 
@@ -178,11 +178,11 @@ it('accepts an allowed command as "cd COPY && COMMAND" from Claude Code and Herm
     `cd ${copy.root} && pnpm test; other`,`cd ${copy.root} && pnpm test | sh`,`cd ${copy.root} && pnpm test\nother`,
     `cd  ${copy.root} && pnpm test`,`cd ${copy.root}/ && pnpm test`,`cd '${copy.root}' && pnpm test`,`cd "${copy.root}" && pnpm test`,
     `cd ${copy.root} &&  pnpm test`,`cd ${copy.root} && pnpm  test`,`cd ${copy.root}; pnpm test`,`cd ${copy.root} &&pnpm test`,
-    `cd ${copy.root} || pnpm test`,`cd ${copy.root} && pnpm test `,` cd ${copy.root} && pnpm test`,'pnpm test',`pushd ${copy.root} && pnpm test`];
+    `cd ${copy.root} || pnpm test`,`cd ${copy.root} && pnpm test `,` cd ${copy.root} && pnpm test`,`pushd ${copy.root} && pnpm test`];
   for(const command of near) for(const [source,q] of [['claude',claudeBash(command)],['hermes',hermesShell(command)]] as const)
     expect((await inspectStep(q,copy,source)).proof,source+' '+command).toBeUndefined();
   // Another shape, tool or program.
-  const shapes:[string,RequestPermissionRequest,string?][]=[['claude',claudeBash(exact,{run_in_background:true})],['claude',claudeBash(exact,{timeout:600000})],
+  const shapes:[string,RequestPermissionRequest,string?][]=[['claude',claudeBash(exact,{run_in_background:true})],['hermes',{...hermesShell(exact),toolCall:{...hermesShell(exact).toolCall,rawInput:{command:exact,timeout:600000}}}],
     ['claude',{...claudeBash(exact),toolCall:{...claudeBash(exact).toolCall,name:'mcp__other__Bash'}}],
     ['claude',{...claudeBash(exact),toolCall:{...claudeBash(exact).toolCall,locations:[{path:outside}]}}],
     ['claude',{...claudeBash(exact),toolCall:{...claudeBash(exact).toolCall,content:[{type:'diff',path:outside,newText:'x'}]}}],
@@ -195,16 +195,15 @@ it('keeps Hermes’s own warning out of the agent’s words, and names an unplac
   const warned={...hermesShell('pnpm test'),toolCall:{...hermesShell('pnpm test').toolCall,rawInput:{command:'pnpm test',description:'flagged as dangerous'}}} as RequestPermissionRequest;
   for(const at of [copy,undefined]) expect(await inspectStep(warned,at,'hermes')).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
   expect((await inspectStep(warned,copy,'hermes')).proof).toBeUndefined();
-  expect(await inspectStep(claudeBash('pnpm test'),copy,'claude')).toMatchObject({kind:'command',target:'pnpm test',agentReason:'Run the tests'});
-  expect((await inspectStep(claudeBash('pnpm test'),copy,'claude')).proof).toBeUndefined();
 });
-it('accepts the command that Claude Code shortened in the copy, and the one that Hermes’s own rule asks about',async()=>{
+it('accepts the plain command of Claude Code, which starts in the copy, and the one that Hermes’s own rule asks about',async()=>{
   const exact=`cd ${copy.root} && pnpm test`, proof={binding,item,rule:'command'};
-  // Claude Code leaves out a "cd" to the folder its shell is in, and first reports the command as written.
-  expect(await inspectStep(claudeBash('pnpm test'),copy,'claude',exact)).toMatchObject({target:'pnpm test',proof});
-  expect(await inspectStep(claudeBash(exact),copy,'claude',exact)).toMatchObject({target:'pnpm test',proof});
-  for(const [asked,written] of [['pnpm test','pnpm test'],['pnpm test',`cd ${temp} && pnpm test`],['pnpm build',exact],['pnpm test && cat extra.txt',exact+' && cat extra.txt'],[exact,'pnpm test']] as const)
-    expect((await inspectStep(claudeBash(asked),copy,'claude',written)).proof,asked+' '+written).toBeUndefined();
+  // Claude Code starts each command in the copy, and leaves out a "cd" to it. A subagent's folder is not known.
+  expect((await inspectStep(claudeBash('pnpm test',{timeout:600000}),copy,'claude')).proof).toEqual(proof);
+  for(const command of ['pnpm test',exact]){
+    expect(await inspectStep(claudeBash(command),copy,'claude')).toMatchObject({target:'pnpm test',proof});
+    expect((await inspectStep(claudeBash(command),copy,'claude','subagent')).proof).toBeUndefined();
+  }
   const ruled=(input:object,description='approvals.tools rule "terminal" asks before this call')=>{
     const q=hermesShell('terminal '+JSON.stringify(input).replace(/":"/g,'": "').replace(/","/g,'", "'));
     return {...q,toolCall:{...q.toolCall,rawInput:{...q.toolCall.rawInput as object,description}}} as RequestPermissionRequest;
@@ -212,4 +211,30 @@ it('accepts the command that Claude Code shortened in the copy, and the one that
   expect(await inspectStep(ruled({command:exact}),copy,'hermes')).toMatchObject({target:'pnpm test',proof});
   for(const q of [ruled({command:'pnpm test'}),ruled({command:exact+' && cat extra.txt'}),ruled({command:exact,workdir:outside}),ruled({command:exact},'flagged as dangerous')])
     expect((await inspectStep(q,copy,'hermes')).proof).toBeUndefined();
+});
+it('allows the short list of reading and local git commands in the copy, and nothing that could leave it',async()=>{
+  const at=(path:string)=>join(copy.root,path);
+  await mkdir(at('src'));await writeFile(at('src/note.txt'),'old');await writeFile(at('src/sign-in.tsx'),'');
+  await mkdir(at('data'));await writeFile(at('data/sign-in.txt'),'synthetic');
+  await symlink(outside,at('src/link.txt'));await symlink(temp,at('src/up'));
+  const rule=async(command:string,source='claude')=>(await inspectStep(claudeBash(command),copy,source,undefined,hookFolder)).proof?.rule;
+  const message=(body:string)=>`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
+  for(const command of ['git status','git status --short','git diff','git diff HEAD -- src/note.txt','git diff --stat','git log --oneline -5','git log -1 --stat --format=%H%n%B','ls','ls -la src','pwd','cat src/note.txt',
+    'grep old src/note.txt','grep -rn "old|new" src','rg -n old src',"rg -g '*.txt' old src | head -20",'git add src/note.txt','git add -- src/gone.txt','git add -A','git commit -m Update',
+    'git add src/note.txt && git commit -m "Update: a (small) note; done"',message("Update the note\n\nIt's (now) new."),'git status; git diff',`cd ${copy.root} && git status && git diff | head -n 50`])
+    expect(await rule(command),command).toBe('local');
+  for(const command of ['cat ../outside.txt','cat src/link.txt','cat src/up/outside.txt','cat data/sign-in.txt','pnpm test && cat src/note.txt','pnpm test; git status',
+    'ls ..','ls src/up','ls /','ls ~','cat '+outside,'cat src/../src/note.txt','cat .env','cat $HOME/x','cat src/*','cat "$(id)"','cat `id`','cat src/note.txt > src/new.txt','cat < src/note.txt','cat src/note.txt &','git status || other','git status\nother',
+    'grep -r old data','grep -rn synthetic .','rg synthetic','rg synthetic data','grep -R old src','grep -f ../outside.txt src/note.txt','grep old src/link.txt','rg --pre sh old src','rg -uu old src','rg -L old src','rg old src/up',
+    'git diff HEAD~1','git diff main','git diff --no-index src/note.txt ../outside.txt','git diff --output=src/new.txt','git diff --ext-diff','git log -p','git show HEAD:data/sign-in.txt','git -C .. status','git -c core.fsmonitor=x status','git add ../outside.txt','git add src/link.txt',
+    'git add data/sign-in.txt','git commit -F ../outside.txt','git commit -m x ../outside.txt','git commit -m "$(id)"','git push','git checkout .','git config core.hooksPath src','GIT_DIR=../x git status','env git status','sh -c "git status"','find . -name x','sed -n 1p src/note.txt',
+    message('a\nEOF\nid\ncat <<X'),message('a $(id)'),message('a " b'),'cd src && git status',`cd ${temp} && git status`,'git status &&',' && git status','"git status"',"=ls"])
+    expect(await rule(command),command).toBeUndefined();
+  for(const source of ['hermes','codex','grok','custom'])expect(await rule('git status',source),source).toBeUndefined();
+  expect((await inspectStep(claudeBash('git status'),copy,'claude','subagent')).proof).toBeUndefined();
+  // A commit would run a hook, which can be the agent's own code.
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:copy.root});
+  await writeFile(at('src/pre-commit'),'');git('config','core.hooksPath','src');
+  expect([await rule('git commit -m Update'),await rule('git status')]).toEqual([undefined,'local']);
+  git('config','--unset','core.hooksPath');
 });
