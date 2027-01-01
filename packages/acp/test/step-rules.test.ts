@@ -282,3 +282,19 @@ it('gives the same file the same answer for a direct read, a folder search and g
     git('rm','-fq','--cached',path);await rm(at);
   }
 });
+it('treats only .github at the root of the copy as an ordinary folder',async()=>{
+  const copy=await checkout(randomUUID()),at=(path:string)=>join(copy.root,path);
+  const put=async(path:string)=>{await mkdir(dirname(at(path)),{recursive:true});await writeFile(at(path),'synthetic');};
+  const expectRule=async(rule:string|undefined,...commands:string[])=>{for(const command of commands)
+    expect((await inspectStep(claudeBash(command),copy,'claude',undefined,runGit)).proof?.rule,command).toBe(rule);};
+  await put('.github/workflows/ci.yml');await writeFile(at('ordinary.txt'),'changed');
+  await expectRule('local','git diff','git add -A','git add .github','git diff -- .github/workflows/ci.yml','git commit -am Update','grep -rn synthetic .','cat .github/workflows/ci.yml');
+  await symlink(outside,at('.github/out.txt'));
+  await expectRule(undefined,'cat .github/out.txt','git add .github/out.txt');
+  await rm(at('.github/out.txt'));
+  for(const path of ['.github/secrets.yml','.github/workflows/token.txt','.config/ci.yml','src/.github/ci.yml']){
+    await put(path);
+    await expectRule(undefined,'grep -rn synthetic .','cat '+path,'git add -A');
+    await rm(at(path));
+  }
+});

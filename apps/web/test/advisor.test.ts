@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import type { Advice, StepApproval } from '@synauta/contracts';
 import { AdvisorControls, Discussion, controlsKey } from '../src/advisor.js';
 import { StepApprovalCard } from '../src/step-approvals.js';
+import { permissionText, type PermissionText } from '../src/permission-text.js';
 
 const names = new Map([['p', 'Planner'], ['r', 'Reviewer']]);
 const at = '2026-12-01T12:00:00Z';
@@ -19,8 +20,9 @@ const thread: Advice['conversations'][number] = {
 };
 const view: Advice = {decisionId: 'wait', roomDefault: 'p', selected: 'r', reason: null,
   candidates: [{participantId: 'p', reason: null}, {participantId: 'r', reason: null}], conversations: [thread]};
-const controls = (data: Advice, active: Advice['conversations'][number] | undefined = data.conversations[0]) => renderToStaticMarkup(createElement(AdvisorControls, {
-  view: data, names, active, target: {kind: 'item', id: 'work'}, request: async () => true, saving: false,
+type Words = PermissionText['frame']['advisor'];
+const controls = (data: Advice, active: Advice['conversations'][number] | undefined = data.conversations[0], words?: Words) => renderToStaticMarkup(createElement(AdvisorControls, {
+  view: data, names, active, target: {kind: 'item', id: 'work'}, request: async () => true, saving: false, ...words ? {words} : {},
 }));
 
 it('keeps a card override selected and asks for text before sending', () => {
@@ -75,8 +77,8 @@ it('keeps all step options on the same card with the advisor closed', () => {
 });
 
 // B7 change 9: both kinds of help on the shared card, in the room and the Inbox, on a phone and a desktop.
-const explain = (data: Advice, active: Advice['conversations'][number] | undefined = undefined) => renderToStaticMarkup(createElement(AdvisorControls, {
-  view: data, names, active, target: {kind: 'item', id: 'work'}, request: async () => true, saving: false, explain: true,
+const explain = (data: Advice, active: Advice['conversations'][number] | undefined = undefined, words?: Words) => renderToStaticMarkup(createElement(AdvisorControls, {
+  view: data, names, active, target: {kind: 'item', id: 'work'}, request: async () => true, saving: false, explain: true, ...words ? {words} : {},
 }));
 
 it('Ask this agent asks only the agent whose work it is and says that the card keeps waiting', () => {
@@ -139,4 +141,15 @@ it('puts the question back with Ask again when a failure arrives while the panel
 it('warns at once on Ask this agent when the agent that asked is busy, and names a free advisor', () => {
   const html = explain({...view, source: 'p', sourceReason: null, sourceBusy: 'Busy with work; the question waits until it is free', free: 'r', conversations: []});
   expect(html).toMatch(/Planner is busy now: Busy with work.*waits until it is free.*Reviewer is free under Ask an advisor/);
+});
+
+it('puts the risk of a push or an install and the help below the buttons in Chinese in a Chinese room', () => {
+  const zh = permissionText('zh-CN');
+  for (const kind of ['push', 'install'] as const) expect(renderToStaticMarkup(createElement(StepApprovalCard, {item: {roomId: 'room', id: 'step', agentName: 'Maker', title: 'Step', detail: '', status: 'pending',
+    expiresAt: new Date(Date.now()+60000).toISOString(), allow: [], options: [], language: 'zh-CN', facts: {kind, target: null, reversible: null, agentReason: null}} as unknown as StepApproval, done: () => {}}))).toContain(zh.card.risks[kind]);
+  const busy = {...view, free: 'p', source: 'p', sourceReason: null, sourceBusy: 'busy', candidates: [{participantId: 'p', reason: null}, {participantId: 'r', reason: 'offline', busy: 'busy'}]};
+  const help = [controls, explain].map(render => render(busy, {...thread, pending: true, participantId: 'r'}, zh.frame.advisor)).join('') + renderToStaticMarkup(createElement(Discussion, {names, thread: {...thread,
+    pending: true, events: [...thread.events, {at, type: 'explanation', participantId: 'p', text: ''}, {at, type: 'withdrawn', participantId: null, text: ''}]}, words: zh.frame.advisor}));
+  const left = help.replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/g, ' ').replace(/Planner|Reviewer|Which hall\?|I recommend Hall A\.|Card override|Agent disconnected|Choose a venue|offline|busy/g, ' ');
+  expect(left.match(/[A-Za-z]{2,}/g)).toBeNull();
 });

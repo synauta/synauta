@@ -4,7 +4,7 @@ import { outputIdentity, RoomLimits, WORK_LIMIT_MAXIMUMS, WorkLimits, TurnResult
 import type { PoolClient } from 'pg';
 import type { NextTurn, WorkStore } from './work-store.js';
 import { planStop } from './work-plan-store.js';
-import { itemSteps } from './step-records.js';
+import { allows, stepOutcomes } from './step-records.js';
 import { effectiveCapacity } from './admission.js';
 import { supportedSql } from './integrations.js';
 
@@ -62,8 +62,14 @@ export class WorkRules {
     return false;
   }
 
+  /** Whether the item's latest turn had a step refused or not answered. A refusal in an earlier turn does not hold later ones. */
   async refused(c: PoolClient, item: Row) {
-    return (await itemSteps(c, item.id)).refused.length > 0 || Boolean((await c.query(`SELECT 1 FROM approval_requests
+    const rows = (await c.query<Row>(`SELECT s.*,w.id AS turn_id FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs q ON q.chain_id=a.chain_id
+      JOIN step_approvals s ON s.run_id=q.id AND s.participant_id=w.participant_id
+      WHERE w.id=(SELECT id FROM work_turns WHERE work_item_id=$1 ORDER BY created_at DESC LIMIT 1) ORDER BY s.created_at,s.id`, [item.id])).rows;
+    const {missed, refused} = stepOutcomes(rows.map(r => ({id: String(r.id), turnId: String(r.turn_id), title: String(r.title), detail: String(r.detail),
+      status: String(r.status), allowed: allows(r), refusedLater: r.refused_at !== null})), String(rows[0]?.turn_id));
+    return missed.length + refused.length > 0 || Boolean((await c.query(`SELECT 1 FROM approval_requests
       WHERE status='rejected' AND task_id=(SELECT task_id FROM work_turns WHERE work_item_id=$1 ORDER BY created_at DESC LIMIT 1)`, [item.id])).rowCount);
   }
 
@@ -78,7 +84,7 @@ export class WorkRules {
     const key = {stage: turn.stage, round: turn.round, participantId: turn.participant_id};
     if (!exhausted && (turn.task_state === 'cancelled' || /cancel|governance|stop|approval|denied|refus|reject|limit|budget/i.test(reason))) return false;
     if (turn.issue_sign_in || await this.work.failedHold(c, item.id) || await this.refused(c, item)
-      || !await this.work.may(c, room, item, 'run') || await this.work.done(c, item, 'retried', key)) return false;
+      || !await this.work.may(c, room, item, 'run') || (!exhausted && await this.work.done(c, item, 'retried', key))) return false;
     let watch: Watch | undefined;
     if (turn.stage === 'finish') {
       if (!item.finish_target || !await this.work.may(c, room, item, 'share', this.work.finishTargets(item))) return false;
@@ -208,16 +214,25 @@ export class WorkRules {
       WHERE w.owner_id=$1 AND NOT w.paused AND t.stage='review' AND t.state='open' AND e.released_at IS NULL
         AND greatest(t.created_at,e.created_at)<=now()-interval '2 minutes'
         AND NOT EXISTS (SELECT 1 FROM task_attempts a JOIN runs q ON q.chain_id=a.chain_id WHERE a.task_id=t.task_id AND q.started_at IS NOT NULL)`, [ownerId])).rows;
-    for (const r of reviews) await this.work.locked(r.id, (c, room, item) => this.replace(c, room, item, r.turn));
+    for (const r of reviews) await this.each(r.id, () => this.work.locked(r.id, (c, room, item) => this.replace(c, room, item, r.turn)));
     const due = (await pool.query<{id:string; next_turn:Saved; expired:boolean}>(`SELECT w.id,w.next_turn,t.finished_at<=now()-interval '30 minutes' AS expired
       FROM work_items w JOIN rooms r ON r.id=w.room_id JOIN work_turns t ON t.id=(w.next_turn->>'turnId')::uuid
       WHERE w.owner_id=$1 AND w.state='waiting_for_agent' AND w.next_turn ? 'watch' AND r.status='active' AND NOT w.paused AND NOT r.paused
         AND (w.next_turn->>'pollAt' IS NULL OR (w.next_turn->>'pollAt')::timestamptz<=now() OR t.finished_at<=now()-interval '30 minutes')
       ORDER BY w.updated_at LIMIT 4`, [ownerId])).rows;
-    await Promise.all(due.map(async ({id,next_turn: saved,expired}) => {
+    await Promise.all(due.map(({id,next_turn: saved,expired}) => this.each(id, async () => {
       const response = expired ? null : await read(saved.watch);
       await this.resume(id, saved, response, expired);
-    }));
+    })));
+  }
+
+  /** An unexpected error with one item is recorded for it, and the rules go on with the next item. */
+  private async each(id: string, fn: () => Promise<unknown>) {
+    try { await fn(); } catch (error) {
+      console.error('Work rules could not handle an item; recorded in its history');
+      const detail = String((error as {code?: unknown})?.code ?? (error instanceof Error ? error.message : 'unknown error')).slice(0, 300);
+      await this.work.store.pool.query("INSERT INTO work_events(work_item_id,type,detail) VALUES ($1,'rule_error',$2)", [id, JSON.stringify({detail})]).catch(() => {});
+    }
   }
 
   private async resume(id: string, saved: Saved, response: GitHub | null, expired: boolean) {
