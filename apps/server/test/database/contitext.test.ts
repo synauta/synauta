@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {legacyPlan} from './legacy-plan.js';
 import {BrowserAuth} from '../../src/browser-auth.js';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
@@ -460,7 +461,7 @@ async function planFixture(f: Awaited<ReturnType<typeof fixture>>, waiting = fal
   }
   const maker = await agent('builder',0), reviewer = await agent('checker',1);
   const item = WorkItemCreate.parse({title:'Choose a venue',brief:'Find a hall.',acceptance:['A venue is chosen.'],makerId:maker.id,reviewerIds:[reviewer.id]});
-  const plan = await store.work.plans.create(f.room.id,{title:'Fair',items:[item]});
+  const plan = await legacyPlan(store.work.plans, f.room.id,{title:'Fair',items:[item]});
   let first: Promise<RemoteWork> | undefined;
   if (waiting) {
     const claims = vi.spyOn(store,'claim');

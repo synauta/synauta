@@ -41,8 +41,6 @@ export const mergedNotice = (branch: string, revision: string, lang: Lang) => la
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
 export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict', 'permission'];
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
-  /** The lead's question, when the lead paused the plan (P10). */
-  ask?: {question: string; options: string[]; recommendation: string} | null;
   /** The plan paused because its allowance is used up (P5). */
   limit?: boolean};
 
@@ -144,7 +142,7 @@ export function itemDefault(pending: Pending | null, state: string, rerunTaken: 
   if (pending.kind === 'turn_failed' && !rerunTaken && ['plan', 'make', 'review', 'planning'].includes(String(nextStage))) return 'answer';
   return null;
 }
-export const planDefault = (f: Pick<PlanFacts, 'state' | 'milestone' | 'ask'>): Action | null => f.state === 'paused' && f.milestone && !f.ask ? 'resume' : null;
+export const planDefault = (f: Pick<PlanFacts, 'state' | 'milestone'>): Action | null => f.state === 'paused' && f.milestone ? 'resume' : null;
 /** The card with when and how Synauta decides by default; the label is the matching option's. */
 export function withDefault(card: Card | null, action: Action | null, at: Date | null): Card | null {
   if (!card || !action || !at) return card;
@@ -155,7 +153,7 @@ export function withDefault(card: Card | null, action: Action | null, at: Date |
 const opt = (action: Action, [label, leadsTo]: readonly [string, string] | readonly string[]) => ({action, label: label!, leadsTo: leadsTo!});
 
 // Approving a plan, split or proposal uses the same action name without accepting the work.
-export const acceptsWork = (kind?: Pending['kind']) => !['approve_plan', 'approve_split', 'review_proposal'].includes(kind ?? '');
+export const acceptsWork = (kind?: Pending['kind']) => !['approve_plan', 'approve_split', 'review_proposal', 'confirm_goal'].includes(kind ?? '');
 
 const fallback = {en: 'I accept without these checks', zh: '我接受这项工作，豁免这些检查'};
 export function waiverHistory(note: string) {
@@ -224,6 +222,9 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'permission': { const c = t.permission(f.title, f.missedSteps ?? 1); return {question: c.q, options: [opt('ask_again', c.again), opt('refuse_step', c.refuse), stop], recommendation: c.rec, byDefault: null}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'confirm_goal': return t === T.zh
+      ? {question: '确认目标和总预算吗？', options: [opt('start_all', ['确认并开始', '按评审通过的计划开工。']), opt('send_back', ['要求修改', '制作人修改后重新评审。']), opt('stop', ['停止计划', '不会开始工作。'])], recommendation: null, byDefault: null}
+      : {question: 'Confirm the goal and total budget?', options: [opt('start_all', ['Confirm and start', 'Start the reviewed items.']), opt('send_back', ['Ask for a revision', 'The maker revises the plan for another review.']), opt('stop', ['Stop plan', 'No work starts.'])], recommendation: null, byDefault: null};
     case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec, byDefault: null}; }
@@ -248,10 +249,6 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
 /** The decision card for a plan that waits for the owner; null when it does not. */
 export function planCard(f: PlanFacts, language: string): Card | null {
   const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang].plan, stop = opt('stop', t.stop);
-  if (f.state === 'paused' && f.ask) {
-    const leads = lang === 'zh' ? '计划继续，负责人按这个回答往下做。' : 'The plan continues and the lead goes on with this answer.';
-    return {question: f.ask.question, options: [...f.ask.options.slice(0, 3).map(o => opt('answer', [o, leads])), stop].slice(0, 4), recommendation: f.ask.recommendation, byDefault: null};
-  }
   if (f.state === 'paused' && f.milestone) {
     const c = t.milestone(f.milestone);
     return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec, byDefault: null};

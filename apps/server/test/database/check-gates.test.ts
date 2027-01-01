@@ -3,13 +3,14 @@
 // stops an item from completing. Reviewers cannot approve while one is known to fail, the owner sees them first
 // and waives them only with a note, a passing rerun supersedes a failure with its provenance, and a finish whose
 // checks fail waits for the owner.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkDecision, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
-import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { ON_REVIEW, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -30,9 +31,10 @@ async function setup(features: {reviewer?: Feature[]} = {}) {
   const spec = (extra: object = {}) => WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: maker.id, reviewerIds: [reviewer.id], ...extra});
   return {room, a, b, maker, reviewer, spec};
 }
-/** A plan that asks at milestones, with one item: approved reviews accept it. */
+/** A plan in a room that accepts reviewed work, with one item. */
 async function inPlan(s: Awaited<ReturnType<typeof setup>>, extra: object = {}) {
-  const plan = await store.work.plans.create(s.room.id, {title: 'Fair', items: [s.spec(extra)]});
+  await store.updateRoom(s.room.id, {authorization: ON_REVIEW});
+  const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Fair', items: [s.spec(extra)]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   return {plan, id: (await store.work.plans.get(plan.id)).items[0]!.workItemId!};
 }
@@ -145,6 +147,8 @@ it('holds a finish whose required checks fail for the owner; sending it back run
   const s = await setup(), {id} = await inPlan(s, {finishInstruction: 'Merge the pull request into the integration branch and report its checks.'});
   await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'passing', 1)]));
   await turn(await claim(s.b.executionTarget), approve([check('CI / test', 'passing', 2)]));
+  // The finish names no exact target, so the owner accepts.
+  await store.work.decide(id, 'accept', '');
   let finish = await claim(s.a.executionTarget);
   expect(finish.task?.work?.stage).toBe('finish');
   const merged = {kind: 'commit', repository: 'example/fair', branch: 'next', commit: B};
@@ -406,7 +410,7 @@ it('refuses an approval that would leave a failure without a commit while the de
 
 it('combines live room, plan and item exemptions and restores only room-only checks at acceptance', async () => {
   const s = await setup();
-  const plan = await store.work.plans.create(s.room.id, {title: 'Drafts', autonomy: 'every_step', items: [s.spec()]});
+  const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Drafts', items: [s.spec()]});
   const id = (await store.work.plans.start(plan.id, [plan.items[0]!.id])).items[0]!.workItemId!;
   await store.updateRoom(s.room.id, {checksNotRequired: ['Preview', 'docs', 'Layout']});
   expect(await store.work.plans.update(plan.id, {checksNotRequired: ['Docs', 'Spelling']}))

@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { CodeView, EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanEventView, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
+import { CodeView, EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanEventView, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
 import { AdvisorRequest, AdvisorView } from '@synauta/contracts';
 import { currentLink, publicDestination } from './personal-links.js';
 import { DomainError } from './errors.js';
@@ -12,7 +12,6 @@ import type { RoomStore } from './store.js';
 const security = [{ownerBearer: []}, {browserSession: []}];
 const json = (schema: z.ZodType, description = 'Work item') => ({description, content: {'application/json': {schema}}});
 const body = (schema: z.ZodType) => ({required: true as const, content: {'application/json': {schema}}});
-const UndoDelegation = z.strictObject({eventId: EntityId});
 const ItemParam = z.object({id: EntityId, itemId: EntityId});
 const errors = {400: json(ErrorResponse, 'Invalid request'), 401: json(ErrorResponse, 'Authentication required'), 404: json(ErrorResponse, 'Not found'), 409: json(ErrorResponse, 'Conflict')};
 export function registerWork(app: OpenAPIHono, store: RoomStore) {
@@ -46,8 +45,6 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await work.get(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/decision', security, request: {params: IdParam, body: body(WorkDecision)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => { const input = WorkDecision.parse(await c.req.json()); return c.json(await work.decide(c.req.valid('param').id, input.decision, input.note, input.waiveChecks, input.signIn, input.decisionId, input.answer), 200); });
-  app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/undo-delegation', security, request: {params: IdParam, body: body(UndoDelegation)}, responses: {...errors, 200: json(WorkItemView)}}),
-    async c => c.json(await work.undoDelegation(c.req.valid('param').id, UndoDelegation.parse(await c.req.json()).eventId), 200));
   // Q2: the check names the owner does not require for this item.
   app.openapi(createRoute({method: 'put', path: '/v1/work/{id}/checks-not-required', security, request: {params: IdParam, body: body(WorkChecksUpdate)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.setChecksNotRequired(c.req.valid('param').id, WorkChecksUpdate.parse(await c.req.json()).notRequired), 200));
@@ -99,6 +96,4 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await plans.extend(c.req.valid('param').id, WorkPlanExtend.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
     async c => { const input = WorkPlanControl.parse(await c.req.json()); return c.json(await plans.control(c.req.valid('param').id, input.action, false, input.decisionId, input.reason), 200); });
-  app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/answer', security, request: {params: IdParam, body: body(WorkPlanAnswer)}, responses: {...errors, 200: plan()}}),
-    async c => { const body = WorkPlanAnswer.parse(await c.req.json()); return c.json(await plans.answer(c.req.valid('param').id, body.note, body.questionId, body.decisionId), 200); });
 }

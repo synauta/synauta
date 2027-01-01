@@ -67,8 +67,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     DELETE /v1/plans/:id/items/:itemId
     POST /v1/plans/:id/items/:itemId/rerun
     POST /v1/plans/:id/start
-    POST /v1/plans/:id/control
-    POST /v1/plans/:id/answer`),
+    POST /v1/plans/:id/control`),
   ...list('refuse', `
     GET /v1/inbox
     GET /v1/templates
@@ -83,6 +82,8 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/rooms/:id/template-update
     POST /v1/rooms/:id/template-update
     PATCH /v1/rooms/:id
+    POST /v1/rooms/:id/authorization-exceptions
+    DELETE /v1/rooms/:id/authorization-exceptions/:exception
     POST /v1/rooms/:id/participants
     PATCH /v1/rooms/:id/participants/:participant
     GET /v1/chains/paused
@@ -97,7 +98,6 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/rooms/:id/contitext
     GET /v1/rooms/:id/contitext/recording
     POST /v1/work/:id/sign-in-link
-    POST /v1/work/:id/undo-delegation
     PUT /v1/work/:id/checks-not-required
     POST /v1/work/:id/extend
     POST /v1/work/:id/extend-turn
@@ -239,4 +239,4 @@ export function forAssistant(value: unknown, hideSignIn = false): unknown {
   }));
 }
 /** A step approval, open or missed, as an assistant sees it: that an agent waits for the owner, not what it asks. */
-export const withoutStep = <T extends object>(step: T) => ({...step, title: 'An agent asks the owner for permission.', detail: '', ...'options' in step ? {options: []} : {}});
+export const withoutStep = <T extends object>(step: T) => ({...step, ...'facts' in step ? {facts: undefined, row: undefined} : {}, title: 'An agent asks the owner for permission.', detail: '', ...'options' in step ? {options: []} : {}});

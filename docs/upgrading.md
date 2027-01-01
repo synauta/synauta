@@ -152,6 +152,45 @@ The web app no longer creates setup commands, and `synauta acp setup --server UR
 - The server migration removes pairings that were created with a code and never
   approved.
 
+## Upgrade to 0.4.6
+
+Back up the database first: going back to 0.4.5 needs that
+backup. Let running turns finish, upgrade the server, then the connectors.
+
+**Existing rooms are not loosened.** The delegation switches, standing approvals and a
+plan's **Ask me** setting are translated into the room's table
+([what a room may do by itself](work-items.md#what-a-room-may-do-by-itself)). A row is
+automatic only where the old settings allowed all of it, and the old settings are then
+removed. Until you choose a level, an existing room asks about:
+
+- retrying a failed turn, replacing a busy agent and extending an item, also where
+  delegation did some of this before;
+- every split, and a maker's plan for its item. Plans that were already open still go on
+  with a maker's plan by themselves if delegation was off and every open plan of the room
+  asked at milestones;
+- every step that an agent's program asks about. A command that you allow for repeats has
+  no effect while the first row asks.
+
+In such a room Synauta also reads nothing from GitHub. A finish that made a new merge
+commit then has to report the required checks on that commit.
+
+**Choose a level.** Open **Room settings → What this room may do by itself**, choose
+**Careful**, **Balanced** or **Hands-off**, change single rows if you want, and save. New
+rooms start at Balanced. Only you can do this, in the browser.
+
+**Plans.** New plans need a plan maker and a different reviewer, both with a 0.4.6
+connector. Plans that exist go on without a review. A plan whose experimental lead was
+working or had asked something pauses, and you resume it. That lead no longer adds items or
+merges work.
+
+**Connectors.** 0.4.x connectors keep working. Only an upgraded connector starts an agent's
+program in the mode in which it asks, and recognises ordinary steps. Before that, programs
+decide as before, and each step they ask about comes to you. After the upgrade you may see
+more questions from Claude Code in a room that still asks. Choose the room's
+[repository](runners.md) and a level to let ordinary steps run.
+[Approvals](agent-setup.md#approvals) says what each program asks about: most steps of
+Codex and Hermes do not reach Synauta.
+
 ## Web and hosted Synauta
 
 An open tab checks public build metadata periodically and when focused. A

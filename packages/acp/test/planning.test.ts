@@ -2,7 +2,7 @@
 // P1: a planner's proposal and a maker's split, checked by the connector within the turn.
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { CHANGE_QUESTIONS, PLAN_QUESTIONS, RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
 import { RoomTools } from '../src/room-tools.js';
 import { workTurnPrompt } from '../src/work-prompt.js';
 
@@ -36,15 +36,14 @@ it('offers a split to a maker of a plan item', () => {
   expect(prompt).toContain('"split"');
 });
 
-it('tells a lead why it is called, how the plan integrates work, and what it may add', () => {
+it('tells a lead why it is woken, what waits and the three things it may do', () => {
   const turn: WorkTurnContextInput = {...context('planning', ['lead', 'blocked', 'question']), playbook: 'lead', stage: 'lead', role: 'lead',
-    lead: {integration: 'Add every booking to the shared calendar.', reason: 'out_of_rounds', itemTitle: 'Book the park'}, planning: {...planning, room: 10}};
+    lead: {reason: 'stopped_again', items: [{id: '00000000-0000-4000-8000-000000000001', title: 'Book the park', waiting: 'The round limit is reached.'}]}, planning: {...planning, room: 10}};
   const prompt = workTurnPrompt(turn, ['dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead']);
-  expect(prompt).toContain('You are the lead of a work plan');
-  expect(prompt).toContain('Why you are called: "Book the park" ran out of review rounds.');
-  expect(prompt).toContain('How the plan integrates accepted work: Add every booking to the shared calendar.');
-  expect(prompt).toContain('add at most 10');
-  expect(prompt).toContain('"lead"');
+  expect(prompt).toContain('You do not own the plan and are not a maker or reviewer of it');
+  expect(prompt).toContain('You are woken because work stopped again after a rule was applied:');
+  expect(prompt).toContain('Book the park (The round limit is reached.)');
+  expect(prompt).not.toContain('add at most');
   expect(prompt).not.toContain('"split" instead');
 });
 
@@ -60,43 +59,36 @@ it('tells the planner within its turn what is wrong with a proposal', async () =
     expect(await error({type: 'proposal', briefing, items: [item('a', {dependsOn: ['b']}), item('b', {dependsOn: ['a']})]})).toContain('circular dependency: a -> b -> a');
     expect(await error({type: 'proposal', items: [item('a')]})).toMatch(/^briefing_required/);
     expect(await error({type: 'split', reason: 'Big.', briefing, items: [item('a'), item('b')]})).toMatch(/^result_not_allowed_for_stage/);
-    expect((await send({type: 'proposal', briefing, items: [item('a', {dependsOn: ['kept-1']}), item('b', {maker: null, reviewers: ['@checker', 'organiser']})]})).status).toBe(200);
+    const turn = w.task!.work!;
+    turn.acceptance = PLAN_QUESTIONS;
+    expect(workTurnPrompt(turn)).toContain('early milestone');
+    const goalPage = {outcomes: [{use: 'A clean park', deliveredBy: [{item: 'a', criterion: 1}]}],
+      excluded: [], decisions: [], inputs: [], signIns: [], authorizations: [], personalTests: [], commands: [], time: 'One day', cost: 'Free'};
+    expect(await error({type: 'proposal', briefing, goalPage, items: [item('a')]})).toContain('Missing criterion 1');
+    expect((await send({type: 'proposal', briefing, goalPage, items: [item('a', {acceptance: ['No litter'], dependsOn: ['kept-1']}), item('b', {maker: null, reviewers: ['@checker', 'organiser']})]})).status).toBe(200);
     expect(submitted[0]).toMatchObject({type: 'proposal', items: [{key: 'a', dependsOn: ['kept-1']}, {key: 'b', maker: null, reviewers: ['checker', 'organiser']}]});
   } finally { await tools.close(); }
 });
 
-it('confirms only an exact current grant without ending the work turn', async () => {
+it('tells an agent how to ask for, write and review a change of a running plan, and checks the review', async () => {
+  const asking = workTurnPrompt({...context('make', ['ready_for_review', 'blocked', 'split']), planChange: {use: 'ask', version: 3}});
+  expect(asking).toContain('add "planChange" to your result');
+  expect(asking).toContain('The split is written and reviewed as a change of the plan');
+  const writing = workTurnPrompt({...context('planning', ['change', 'change_refused']), planChange: {use: 'write', version: 3}});
+  expect(writing).toContain('at version 3: give it as "baseVersion"');
+  expect(writing).toContain('- kept-1: Book the park');
+  expect(writing).not.toContain('Submit "proposal"');
+  const turn: WorkTurnContextInput = {...context('planning', ['verdict', 'change_refused']), stage: 'review', role: 'reviewer', acceptance: CHANGE_QUESTIONS, planChange: {use: 'review', version: 3}};
+  expect(workTurnPrompt(turn, ['criteria-status'])).toContain('Review only the change below');
   const tools = new RoomTools(); await tools.start();
-  const grant = {revision: randomUUID(), action: 'pushBranch' as const, repository: 'example/app', base: 'next' as const, branch: 'work/item'};
-  const turn = {...context('make', ['ready_for_review']), standingGrants: [grant]};
-  const w = work(turn);
-  w.features!.push('standing-grants');
-  const prompt = workTurnPrompt(turn, w.features!);
-  expect(prompt).toContain('use_standing_approval');
-  expect(prompt).toContain(JSON.stringify(grant));
-  expect(prompt).toContain('Only the following current room approvals apply');
-  expect(prompt).not.toContain('neither forbids nor permits');
-  const send = (value: object) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'},
-    body: JSON.stringify({type: 'use_standing_approval', turnId: w.lease.runId, grant: value})});
+  const w = work(turn), submitted: TurnResultInput[] = [];
+  w.features = [...w.features!, 'criteria-status', 'plan-changes'];
+  const send = (criteria: number) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'}, body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId,
+    result: {type: 'verdict', verdict: 'approve', affectsGoal: true, summary: 'Fine.', briefing, criteria: CHANGE_QUESTIONS.slice(0, criteria).map((_, i) => ({criterion: i + 1, status: 'met', reason: 'Yes.', evidence: 'The items.'}))}})});
   try {
-    const calls: object[] = [];
-    tools.begin(w, undefined, undefined, undefined, undefined, async g => { calls.push(g); return calls.length === 1; });
-    expect((await send({...grant, branch: 'main'})).ok).toBe(false);
-    expect((await send(grant)).ok).toBe(true);
-    expect((await send(grant)).ok).toBe(false);
-    expect(calls).toEqual([grant, grant]);
-    expect(tools.submitted()).toBe(false);
+    tools.begin(w, async () => {}, async () => false, async result => { submitted.push(result); return null; });
+    expect((await send(2)).status).toBe(409);
+    expect((await send(3)).status).toBe(200);
+    expect(submitted[0]).toMatchObject({affectsGoal: true});
   } finally { await tools.close(); }
-});
-
-it('does not read a missing standing approval as a prohibition', () => {
-  for (const standingGrants of [[], undefined]) {
-    const prompt = workTurnPrompt({...context('make', ['ready_for_review']), standingGrants}, ['dispatch', 'standing-grants']);
-    expect(prompt).toContain('neither forbids nor permits anything');
-    expect(prompt).not.toContain('Only the following current room approvals apply');
-    expect(prompt).not.toContain('Stop for the owner if relying on an absent');
-  }
-  // Stages that never carry an approval say nothing about them, nor does a connector without the feature.
-  expect(workTurnPrompt({...context('make', ['verdict']), stage: 'review', role: 'reviewer', standingGrants: []}, ['dispatch', 'standing-grants'])).not.toContain('standing approval');
-  expect(workTurnPrompt(context('make', ['ready_for_review']), ['dispatch'])).not.toContain('standing approval');
 });

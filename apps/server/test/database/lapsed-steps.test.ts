@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Steps that nobody answered: how their requests end, what the owner can choose, and what the next turn is told.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
-import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { ON_REVIEW, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { StepApprovals } from '../../src/step-approvals.js';
 
@@ -19,13 +20,13 @@ beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO o
 const options = [{optionId: 'yes', name: 'Allow once', kind: 'allow_once' as const}, {optionId: 'no', name: 'Deny', kind: 'reject_once' as const}];
 const PUSH = 'git push origin work/example';
 async function setup(inPlan = false) {
-  const room = await store.createRoom({title: 'Permission room', mode: 'collaborative', limits: {}});
+  const room = await store.createRoom({title: 'Permission room', mode: 'collaborative', limits: {}, authorization: ON_REVIEW});
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
   for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch', 'step-approvals'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const spec = WorkItemCreate.parse({title: 'Publish the notes', brief: 'Publish the meeting notes.', makerId: maker.id, reviewerIds: [reviewer.id]});
-  const plan = inPlan ? await store.work.plans.create(room.id,{title:'Notes',autonomy:'milestones',items:[spec]}) : null;
+  const plan = inPlan ? await legacyPlan(store.work.plans, room.id,{title:'Notes',items:[spec]}) : null;
   const item = plan ? {id:(await store.work.plans.start(plan.id,[plan.items[0]!.id])).items[0]!.workItemId!} : await store.work.create(room.id,spec);
   const machine = a.executionTarget.slice(7);
   return {room, plan, item, machine, claim: async () => (await runners.claim(machine, randomUUID())).work!, view: async () => (await store.work.get(item.id)).item,

@@ -3,19 +3,20 @@ import { pollVisible } from './visible-poll.js';
 import { Code } from './work-code.js';
 import { DecisionFrame } from './decision-card.js';
 import { CardOptions, CardPart, type CardOption } from './owner-card.js';
-import { liveStep, PermissionStep } from './permission-card.js';
+import { liveStep } from './permission-card.js';
 import { useDecisionRevision, submitDecision } from './decision-state.js';
-import { useEffect, useState } from 'react';
-import type { StepApproval } from '@synauta/contracts';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { StepApproval, StepScope } from '@synauta/contracts';
+import { permissionText, type PermissionText } from './permission-text.js';
 import { api, ApiError, errorText } from './api.js';
 
-/** Why the server refused an answer that came too late. */
-export function closedText(e: ApiError) {
+/** Why the server refused an answer that came too late. The server's reason is in English, so another language uses its own words. */
+export function closedText(e: ApiError, t = permissionText()) {
   const said = (e.body as {message?: unknown} | null)?.message;
-  return typeof said === 'string' && said ? said : 'This request already ended, so the agent did not use your answer.';
+  return typeof said === 'string' && said && !t.card.ownClosed ? said : t.card.closed;
 }
 
-/** One agent step waiting for the owner. The buttons are the agent's own options. */
+/** One agent step waiting for the owner, in the same four parts on every page: the agent's words, what Synauta found, a refusal, the exact step. */
 export function StepApprovalCard({item, done}: {item: StepApproval; done: () => void | Promise<void>}) {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [, refresh] = useState(0);
@@ -23,43 +24,82 @@ export function StepApprovalCard({item, done}: {item: StepApproval; done: () => 
     const timer = window.setTimeout(() => refresh(v => v + 1), Math.max(0, Date.parse(item.expiresAt) - Date.now()));
     return () => window.clearTimeout(timer);
   }, [item.expiresAt]);
-  if (!liveStep(item)) return <p role="status">This request has ended. No further answer is possible.</p>;
-  const program = item.programExpiresAt;
-  async function choose(optionId: string) {
+  const t = permissionText(item.language), c = t.card, lang = t.lang === 'zh' ? 'zh-CN' : undefined;
+  if (!liveStep(item)) return <p role="status" lang={lang}>{c.ended}</p>;
+  const program = item.programExpiresAt, at = (iso: string) => <time dateTime={iso}>{new Date(iso).toLocaleString(lang)}</time>;
+  async function choose(optionId: string, scope?: StepScope) {
     setBusy(true); setError('');
-    try { await submitDecision(item.id, () => api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId}), item.id); await done(); }
+    try { await submitDecision(item.id, () => api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId, ...scope ? {scope} : {}}), item.id); await done(); }
     catch (e) {
       // The run ended, the time ran out or the agent moved on: nothing left to answer.
-      if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert(closedText(e)); await done(); }
-      else setError(errorText(e));
+      if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert(closedText(e, t)); await done(); }
+      else setError(t.card.failed(errorText(e)));
     } finally { setBusy(false); }
   }
-  // One-off choices come before standing permissions.
-  const options = [...item.options].sort((a, b) => Number(a.kind.endsWith('_always')) - Number(b.kind.endsWith('_always')))
-    .map((option): CardOption => ({key: option.optionId, label: option.name, leadsTo: CHOICE[option.kind], ...option.kind === 'allow_once' ? {tone: 'primary' as const} : {}, choose: () => void choose(option.optionId)}));
-  return <section className="step-approval owner-card" aria-label={`Approval for ${item.agentName}`}>
-    <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step="Choose whether to allow this step" busy={busy}>
-      <CardPart heading="What happened"><p>{item.agentName} asks for approval before this step{item.itemTitle && <>. For <Code code={item.itemCode}/>“{item.itemTitle}”</>}. The turn is paused and nothing of the step is done yet.</p></CardPart>
-      <CardPart heading="The exact step"><PermissionStep title={item.title} detail={item.detail}/></CardPart>
-      <CardPart heading="Time to answer"><p>{program
-        ? <>The program stops waiting at <time dateTime={program}>{new Date(program).toLocaleString()}</time>. </>
-        : 'It is not known how long the program waits: it may stop waiting at any time. '}
-        {(!program || Date.parse(program) > Date.parse(item.expiresAt)) && <>Synauta can wait until <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString()}</time> at most. </>}
-        Without an answer, the step is not done. That is not a refusal: the agent can ask again.</p>
-        <small className="muted">Asked <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time></small></CardPart>
-      <p className="decision-question"><strong>Allow this step?</strong></p>
+  const risks = riskOf(item, t), options = stepChoices(item, t, risks.length > 0).map(o => ({...o, choose: () => void choose(o.optionId, o.scope)}));
+  return <section className="step-approval owner-card" lang={lang} aria-label={c.label(item.agentName)}>
+    <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step={c.step} busy={busy} words={t.frame}>
+      {risks.length > 0 && <p className="step-risk" role="note"><strong>⚠ {c.risk}</strong> {risks.join(t.lang === 'zh' ? '' : ' ')}</p>}
+      <p>{c.waits(item.agentName, item.itemTitle && <><Code code={item.itemCode}/>“{item.itemTitle}”</>)}</p>
+      {stepParts(item, t).map(([heading, body]) => <CardPart key={heading} heading={heading}>{body}</CardPart>)}
+      <p className="small-note">{program ? c.programAt(at(program)) : c.programMay}
+        {(!program || Date.parse(program) > Date.parse(item.expiresAt)) && c.synautaAt(at(item.expiresAt))}
+        {c.noAnswer}</p>
+      <p className="decision-question"><strong>{c.question}</strong></p>
       <CardOptions options={options} busy={busy}/>
       {error && <p role="alert" className="error">{error}</p>}
     </DecisionFrame>
   </section>;
 }
-/** What each kind of answer does. The names are the program's own; the program enforces the choice. */
-const CHOICE: Record<StepApproval['options'][number]['kind'], string> = {
-  allow_once: 'This one step is done, and the turn goes on.',
-  allow_always: 'This step is done, and the agent\'s program may do steps like it later without asking you.',
-  reject_once: 'This step is not done. The agent is told that you refused it.',
-  reject_always: 'This step is not done, and the agent\'s program refuses steps like it later without asking you.',
+
+/** What makes a step risky, in words for the top of its card: an unrecognised step, one that cannot be undone, or one that deletes, spends, sends, publishes, releases or changes permissions. */
+function riskOf(step: StepApproval, t: PermissionText) {
+  const kind = step.facts?.kind ?? 'unknown', risk = t.card.risks[kind];
+  return [...risk ? [risk] : [], ...step.facts?.reversible === false ? [t.card.irreversible] : []];
+}
+const said = (step: StepApproval, t: PermissionText) => {
+  const reason = step.facts?.agentReason;
+  if (!reason) return <p>{t.card.noReason(step.agentName)}</p>;
+  if (reason === '[Reason withheld]') return <p>{t.card.withheld(step.agentName)}</p>;
+  return <blockquote className="agent-words"><small>{t.card.ownWords(step.agentName)}</small> “{reason}”</blockquote>;
 };
+function why(step: StepApproval, {card: {why}, rows}: PermissionText) {
+  const facts = step.facts, row = step.row;
+  if (!facts || !row) return why.noRow;
+  if (step.rowValue === 'ask') return why.asks(rows[row].label);
+  if (row !== 'own_work') return why.notOwn(rows[row].label);
+  if (facts.kind === 'command' && facts.proof) return why.notAllowed;
+  return why.notPlaced;
+}
+/** The four parts of the card, in this order. Only the first is the agent's; the rest is Synauta's own. */
+function stepParts(step: StepApproval, t: PermissionText): [string, ReactNode][] {
+  const c = t.card, f = c.facts, facts = step.facts, kind = facts?.kind ?? 'unknown', shortened = step.title.length >= 300 || step.detail.length >= 4000;
+  const undo = facts?.reversible == null ? f.unknown : facts.reversible ? f.yes : f.no;
+  return [
+    [c.parts.said, said(step, t)],
+    [c.parts.found, <dl className="step-facts"><dt>{f.action}</dt><dd>{c.kinds[kind]}</dd><dt>{f.target}</dt><dd>{facts?.target ?? f.unknown}</dd>
+      <dt>{f.undo}</dt><dd>{undo}</dd><dt>{f.wrong}</dt><dd>{c.wrong[kind]}</dd><dt>{f.why}</dt><dd>{why(step, t)}</dd></dl>],
+    [c.parts.refuse, <p>{c.refused}</p>],
+    [c.parts.exact, <details><summary>{c.show}</summary>
+      <p className="step-approval-title" lang="">{step.title}</p>{step.detail && <pre className="step-approval-detail" lang="">{step.detail}</pre>}
+      {!step.detail && <p className="small-note">{c.titleOnly}</p>}
+      {shortened && <p className="small-note">{c.shortened}</p>}</details>],
+  ];
+}
+/** What each answer covers, in words. The program's own always-allow is never offered: Synauta could not list or withdraw it. A risky step has no green main button. */
+function stepChoices(step: StepApproval, {card: c}: PermissionText, risky: boolean) {
+  const allows = step.options.filter(o => o.kind === 'allow_once'), once = allows.length === 1 ? allows[0] : undefined, command = step.facts?.target ?? '';
+  const item = step.itemCode ?? c.thisItem, repository = c.repository(step.repository);
+  return [
+    ...once ? [{key: once.optionId, optionId: once.optionId, label: c.once, tone: risky ? 'danger' as const : 'primary' as const, leadsTo: c.onceNote}]
+      // Some programs offer several one-time choices, such as Codex for the rest of its turn. Their own names stay, and nothing is promised.
+      : allows.map(o => ({key: o.optionId, optionId: o.optionId, label: o.name, ...risky ? {tone: 'danger' as const} : {}, leadsTo: c.programChoice})),
+    ...once && step.allow.includes('item') ? [{key: 'scope:item', optionId: once.optionId, scope: 'item' as const, label: c.item, leadsTo: c.itemNote(command, item)}] : [],
+    ...once && step.allow.includes('room') ? [{key: 'scope:room', optionId: once.optionId, scope: 'room' as const, label: c.room, leadsTo: c.roomNote(command, repository)}] : [],
+    ...step.options.filter(o => o.kind.startsWith('reject')).map(o => ({key: o.optionId, optionId: o.optionId, label: o.kind === 'reject_once' ? c.refuse : c.refuseAlways,
+      leadsTo: o.kind === 'reject_once' ? c.refuseNote : c.refuseAlwaysNote})),
+  ] as (Omit<CardOption, 'choose'> & {optionId: string; scope?: StepScope})[];
+}
 
 /** Every pending agent step, across rooms, refreshed every few seconds. */
 export function usePendingSteps(enabled: boolean, interval = 5000) {

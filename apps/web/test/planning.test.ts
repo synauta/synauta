@@ -3,8 +3,9 @@
 import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { WorkItem, WorkPlan } from '@synauta/contracts';
-import { ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
+import { planRoles, type Room, type RoomParticipant, type WorkItem, type WorkPlan } from '@synauta/contracts';
+import { NewPlan, ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
+import { PlanChanges } from '../src/plan-changes.js';
 import { itemCard, planCard } from './inbox-card.js';
 
 const now = new Date().toISOString();
@@ -78,4 +79,39 @@ it('lets the owner consult an advisor and enter a revision before a milestone ch
     ]}} as WorkPlan;
   const html = renderToStaticMarkup(planCard(milestone));
   expect(html).toMatch(/Changes for the planner.*Continue the plan.*Ask for changes.*Stop plan.*Ask an advisor/);
+});
+
+it('shows the complete reviewed goal and budget without opening or selecting any items', () => {
+  const draft = {...plan, state: 'draft', reviewerId: 'r', goalDecisionId: 'v', proposalReady: true, waitingFor: 'proposal', briefing: null,
+    limits: {seconds: 7200, costUsd: 10}, items: [entry('a', 1, {selected: false, key: 'park', milestone: 'Try the map', waitForMe: true, spec: {...spec('Reserve a park'), acceptance: ['Written confirmation']}})],
+    goalPage: {outcomes: [{use: 'A picnic spot', deliveredBy: [{item: 'park', criterion: 1}]}],
+      excluded: ['Catering'], decisions: ['Choose the day'], inputs: ['Group size'], signIns: ['Park portal'],
+      authorizations: ['Reserve the site'], personalTests: ['Show the pass on your phone'], commands: ['pnpm test'], time: 'An hour', cost: 'Free'},
+  } as unknown as WorkPlan;
+  const item = {id: 'w0', roomId: 'r1', title: 'Planner', state: 'waiting_for_you', playbook: 'plan', planId: draft.id,
+    pending: {kind: 'confirm_goal', detail: 'Confirm the goal'}, decision: {decisionId: 'v', question: 'Proceed?', options:
+      ['Confirm and start', 'Ask for a revision', 'Stop plan'].map((label, i) => ({label, action: ['start_all', 'send_back', 'stop'][i], leadsTo: 'Review'}))},
+    updatedAt: now, reviewerIds: ['r'], criteria: [], outputs: []} as unknown as WorkItem;
+  const html = renderToStaticMarkup(itemCard(item, [draft]));
+  for (const text of ['A picnic spot', 'WEB-1', 'Reserve a park', 'Written confirmation', 'Try the map', 'Wait for me', 'Catering', 'Choose the day', 'Group size',
+    'Park portal', 'Reserve the site', 'Show the pass on your phone', 'pnpm test', 'An hour', 'Free', '2 execution hours', 'USD 10',
+    'Confirm and start', 'Ask for a revision', 'Stop plan']) expect(html).toContain(text);
+  expect(html).not.toMatch(/Start selected|Accept the proposal|type="checkbox"/);
+});
+
+it('suggests another model and explains when only one agent can plan', () => {
+  const agents = ['a', 'a', 'b', null].map((planningModel, i) => ({id: String(i), displayName: 'Agent '+i, handle: 'agent'+i, enabled: true, planningModel}));
+  expect(planRoles(agents).reviewer?.id).toBe('2');
+  expect(planRoles(agents.slice(0, 2)).reviewer?.id).toBe('1');
+  const html = renderToStaticMarkup(createElement(NewPlan, {room: {} as Room, participants: [agents[0]!, agents[3]!] as RoomParticipant[], cancel: () => {}, created: () => {}}));
+  expect(html).toContain('Only one agent can plan here');
+  expect(html).not.toContain('Create plan');
+});
+
+it('shows each change of a running plan: who asked, why, what changed, who reviewed it and what waited', () => {
+  const changes: WorkPlan['changes'] = [{id: 'c1', step: 'applied', requestedBy: 'm', reason: 'More people come.', items: ['WEB-2 Step 2'], summary: 'Ten helpers.', changesGoal: false, reviewedBy: 'r', waited: ['WEB-2 Step 2'], workItemId: 'w5', createdAt: now, decidedAt: now,
+    parts: [{kind: 'criteria', item: 'WEB-2 Step 2', before: '1. Helpers confirmed', after: '1. Ten helpers confirmed'}], refusals: []},
+  {id: 'c0', step: 'refused', requestedBy: null, reason: 'Another park.', items: [], summary: null, changesGoal: false, reviewedBy: null, waited: [], workItemId: null, createdAt: now, decidedAt: now, parts: [], refusals: [{by: 'r', reason: 'It is booked.', recommendation: 'Keep it.'}]}];
+  const html = renderToStaticMarkup(createElement(PlanChanges, {plan: {changes}, name: id => id === 'm' ? 'Organiser' : 'Checker', openItem: () => {}}));
+  for (const text of ['Changes of the plan (2)', 'Applied', 'Organiser asked', 'More people come.', 'Criteria', '1. Helpers confirmed', '1. Ten helpers confirmed', 'Reviewed by Checker', 'Waited: WEB-2 Step 2', 'You asked', 'Refused by Checker: It is booked.', 'Recommendation: Keep it.']) expect(html).toContain(text);
 });

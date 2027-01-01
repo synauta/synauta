@@ -1,20 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
+import { AuthorizationRow, AuthorizationValue } from './authorization.js';
 import { EntityId } from './rooms.js';
 
 /**
  * An agent asked its connector to approve one step (an ACP permission request),
  * and the connection lets the owner answer in Synauta instead of a terminal.
- * The options are the agent's own; Synauta only relays the owner's choice.
+ * Only an exact, one-time option can be selected by rule. Other choices stay with the owner.
  */
 export const StepApprovalOption = z.strictObject({
   optionId: z.string().min(1).max(200),
   name: z.string().trim().min(1).max(200),
   kind: z.enum(['allow_once', 'allow_always', 'reject_once', 'reject_always']),
 });
+export const stepRows = {
+  read: 'own_work', edit: 'own_work', command: 'own_work', push: 'share', release: 'release',
+  install: 'dependency', spend: 'spend', send: 'publish', delete: 'delete', permissions: 'delete', unknown: null,
+} as const satisfies Record<string, AuthorizationRow | null>;
+export const StepScope = z.enum(['item', 'room']);
+export type StepScope = z.infer<typeof StepScope>;
+export const StepFacts = z.strictObject({
+  kind: z.enum(Object.keys(stepRows) as [keyof typeof stepRows, ...(keyof typeof stepRows)[]]),
+  target: z.string().min(1).max(300).nullable(),
+  reversible: z.boolean().nullable(),
+  agentReason: z.string().min(1).max(500).nullable(),
+  // Only the connector can establish these facts. A missing proof always asks.
+  proof: z.strictObject({
+    binding: EntityId, item: EntityId,
+    rule: z.enum(['file', 'command', 'local']),
+  }).optional(),
+});
+export type StepFacts = z.infer<typeof StepFacts>;
+export const PROJECT_CODE_WARNING = 'A test or build runs the project’s code, including the agent’s changes, and can do whatever that code does.';
 export const StepApprovalRequest = z.strictObject({
   fencingToken: z.number().int().positive(),
   requestKey: EntityId,
+  facts: StepFacts.optional(),
+  use: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   requestedAt: z.iso.datetime().optional(),
   title: z.string().trim().min(1).max(300),
   detail: z.string().max(4000),
@@ -28,6 +50,8 @@ export const StepApprovalStatus = z.enum(['pending', 'selected', 'lapsed', 'expi
 /** What the connector polls for while the agent waits. */
 export const StepApprovalState = z.strictObject({
   id: EntityId,
+  recheck: z.string().optional(),
+  refusal: z.string().optional(),
   deadlineAt: z.iso.datetime().optional(),
   expiresAt: z.iso.datetime().optional(),
   status: StepApprovalStatus,
@@ -36,9 +60,15 @@ export const StepApprovalState = z.strictObject({
 /** `lapsed`: the agent's program no longer waits, so the request closes as unanswered. */
 export const StepApprovalWait = z.strictObject({fencingToken: z.number().int().positive(), lapsed: z.literal(true).optional()});
 export const StepApprovalView = z.strictObject({
+  facts: StepFacts.optional(),
+  row: AuthorizationRow.nullable().optional(),
+  /** What the room's table says for that row now. */
+  rowValue: AuthorizationValue.nullable().default(null),
   id: EntityId,
   roomId: EntityId,
   roomTitle: z.string(),
+  /** The room's briefing language, for the card's own words. */
+  language: z.string().default('en'),
   runId: EntityId,
   participantId: EntityId,
   agentName: z.string(),
@@ -56,6 +86,10 @@ export const StepApprovalView = z.strictObject({
   itemId: EntityId.nullable().default(null),
   itemTitle: z.string().nullable().default(null),
   itemCode: z.string().nullable().default(null),
+  /** The room's repository, by name. */
+  repository: z.string().nullable().default(null),
+  /** Wider answers that Synauta offers: only for an exact repository command that the connector placed in the item's copy. */
+  allow: z.array(StepScope).default([]),
 });
 /** A step that nobody answered in the turn that just ended. It was not done, and it can no longer be allowed. */
 export const MissedStepView = z.strictObject({
@@ -75,7 +109,8 @@ export const StepRecordView = z.strictObject({
   askedAt: z.iso.datetime(), endedAt: z.iso.datetime().nullable(),
 }).openapi('StepRecord');
 export type StepRecord = z.infer<typeof StepRecordView>;
-export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).max(200)});
+/** With a scope, the one-time allow also allows the same command without asking, for this work item or in this room. */
+export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).max(200), scope: StepScope.optional()});
 export type StepApprovalOptionInput = z.infer<typeof StepApprovalOption>;
 export type StepApprovalRequestInput = z.infer<typeof StepApprovalRequest>;
 export type StepApproval = z.infer<typeof StepApprovalView>;

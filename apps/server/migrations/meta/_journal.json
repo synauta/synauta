@@ -561,6 +561,41 @@
       "when": 1798578424572,
       "tag": "0079_private_sign_in_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1798701288077,
+      "tag": "0080_authorization",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1798711085361,
+      "tag": "0081_neat_longshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1798714924802,
+      "tag": "0082_stormy_stone_men",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1798719359037,
+      "tag": "0083_template_suggestion",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1798728251528,
+      "tag": "0084_lead_c5",
+      "breakpoints": true
     }
   ]
 }

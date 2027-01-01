@@ -20,13 +20,12 @@ const help = `Synauta room and runner commands
   inbox [--room ROOM] [--page N]   everything that needs you, with the command for each way out
   inbox show --id ID | inbox decide --id ID --choose OPTION [--text REASON]   an agent's step, an action or a Council decision; only with your own sign-in
   watch --plan ID | --item ID | --room ROOM [--minutes N] [--seen IDS]   wait until something needs a person or the work ends, at most N minutes (default 30); exit code 3 at the time limit; --seen skips what was reported before
-  work plan --room ROOM --planner HANDLE --goal FILE [--title TITLE] [--asks milestones|every-step]   a planner agent proposes the items for a goal or plan document
+  work plan --room ROOM --planner HANDLE [--reviewer HANDLE] --goal FILE [--title TITLE]   prepare and review a goal page
   work plan --plan ID --text NOTE   ask the planner to revise the proposed items
   work show --item ID | --plan ID [--full]   a work item, or a plan with its items; --full gives everything
   plan item --plan ID --item N [--full]   one item of a plan, with its brief and acceptance criteria
   plan add --plan ID --title TITLE --brief FILE --reviewer HANDLE[,HANDLE] [--maker HANDLE] [ITEM OPTIONS]
   plan edit --plan ID --item N [ITEM OPTIONS]   change an item that has not started
-  plan edit --plan ID --asks milestones|every-step   whether a reviewer's approval accepts an item, or you accept each
   plan remove --plan ID --item N
   plan start --plan ID [--items 1,2]   start all items, or only these
   plan pause|resume|stop|accept --plan ID
@@ -118,7 +117,7 @@ async function main() {
     yes: {type:'boolean'}, assistant: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
     config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, 'finish-repository': {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'},
-    id: {type: 'string'}, choose: {type: 'string'}, page: {type: 'string'}, seen: {type: 'string'}, wait: {type: 'string'}, full: {type: 'boolean'}, asks: {type: 'string'}, items: {type: 'string'}, acceptance: {type: 'string'},
+    id: {type: 'string'}, choose: {type: 'string'}, page: {type: 'string'}, seen: {type: 'string'}, wait: {type: 'string'}, full: {type: 'boolean'}, items: {type: 'string'}, acceptance: {type: 'string'},
     independent: {type: 'string'}, selected: {type: 'string'}, milestone: {type: 'string'}, hours: {type: 'string'}, cost: {type: 'string'}, rounds: {type: 'string'}, turns: {type: 'string'}, 'waive-checks': {type: 'boolean'}, before: {type: 'string'}, out: {type: 'string'},
     template: {type: 'string'}, project: {type: 'string'}, repository: {type: 'string'}, agents: {type: 'string'}, agent: {type: 'string'}, message: {type: 'string'}, kind: {type: 'string'}
   }});

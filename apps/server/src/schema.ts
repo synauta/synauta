@@ -152,12 +152,18 @@ export const rooms = pgTable('rooms', {
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
   repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), rules: text('rules').notNull().default(''), rulesTemplate: text('rules_template'), rulesTemplateVersion: integer('rules_template_version'), briefingLanguage: text('briefing_language').notNull().default('en'),
-  // P10: minutes a decision that can be undone waits for the owner; null: every decision waits.
-  standingGrants: jsonb('standing_grants').notNull().default([]),
-  delegation: jsonb('delegation'),
+  // C1: the room's level, and only the rows whose value differs from it.
+  authorizationLevel: text('authorization_level').notNull().default('balanced'), authorizationRows: jsonb('authorization_rows').notNull().default({}),
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
+  // P10: minutes a decision that can be undone waits for the owner; null: every decision waits.
   decideAfterMinutes: integer('decide_after_minutes').default(240), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
-}, t => [check('rooms_parallel_items', sql`${t.parallelItems} BETWEEN 1 AND 6`), check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
+}, t => [check('rooms_parallel_items', sql`${t.parallelItems} BETWEEN 1 AND 6`), check('rooms_authorization_level', sql`${t.authorizationLevel} IN ('careful','balanced','hands_off')`), check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
+/** C1: one exact target for which an Ask me row of a room, or of one work item, is automatic. */
+export const authorizationExceptions = pgTable('authorization_exceptions', {
+  id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
+  workItemId: uuid('work_item_id').references((): AnyPgColumn => workItems.id), row: text('row').notNull(), target: text('target').notNull(), version: text('version'),
+  allowedBy: text('allowed_by').notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), withdrawnAt: timestamp('withdrawn_at', {withTimezone: true}),
+}, t => [index('authorization_exceptions_room').on(t.roomId), check('authorization_exceptions_row', sql`${t.row} IN ('own_work','run','accept','share','change_plan','architecture','dependency','spend','release','publish','delete')`)]);
 /** Every code a room has or had: a code keeps finding its room and is never given to another. */
 export const roomCodes = pgTable('room_codes', {
   ownerId: uuid('owner_id').notNull().references(() => owners.id), code: text('code').notNull(),
@@ -421,14 +427,16 @@ export const workPlans = pgTable('work_plans', {
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),
   // P1 planning: the agent that proposes the items, its current planning work item, and the plan document the agents can read.
+  reviewerId: uuid('reviewer_id').references(() => roomParticipants.id), goalPage: jsonb('goal_page'), confirmed: jsonb('confirmed'), version: integer('version').default(1).notNull(),
+  exploring: boolean('exploring').default(false).notNull(), decisions: jsonb('decisions').default([]).notNull(),
   plannerId: uuid('planner_id').references(() => roomParticipants.id), planningItemId: uuid('planning_item_id').references(() => workItems.id),
   references: jsonb('references').default({}).notNull(),
-  // P10: how much the plan asks the owner, and how often and how long it paused for the owner
+  // P10: how often and how long it paused for the owner
   // (pauses the owner made are not counted).
-  autonomy: text('autonomy').default('every_step').notNull(), pausedAt: timestamp('paused_at', {withTimezone: true}),
+  pausedAt: timestamp('paused_at', {withTimezone: true}),
   pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
-  // P10: the lead that owns the plan's result, how it integrates accepted work, and its open question for the owner.
-  leadId: uuid('lead_id').references(() => roomParticipants.id), integration: text('integration').default('').notNull(), leadAsk: jsonb('lead_ask'),
+  // C5: the agent that keeps the plan moving when rules do not settle a stop.
+  leadId: uuid('lead_id').references(() => roomParticipants.id),
   // Q2: names of external checks the owner does not require for the plan's items.
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   // P5: the plan's allowance across its items (execution seconds, and an optional cost limit for metered agents).
@@ -436,8 +444,7 @@ export const workPlans = pgTable('work_plans', {
   // The assistant that last changed it; `text` names the one that wrote the goal or the integration instruction.
   assistant: jsonb('assistant'),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
-}, t => [index('work_plans_room').on(t.roomId), uniqueIndex('work_plans_ref').on(t.roomId, t.ref), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
-  check('work_plans_autonomy', sql`${t.autonomy} IN ('milestones','every_step')`)]);
+}, t => [index('work_plans_room').on(t.roomId), uniqueIndex('work_plans_ref').on(t.roomId, t.ref), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`)]);
 export const workPlanItems = pgTable('work_plan_items', {
   /** Kept when the item moves, changes or runs again. */
   ref: text('ref').default('').notNull(),
@@ -451,10 +458,28 @@ export const workPlanItems = pgTable('work_plan_items', {
   // The proposal's name for the item, so a revision can replace it; and the items an approved split replaced it with.
   key: text('key'), replacedBy: jsonb('replaced_by').default([]).notNull(),
   // P10: what the owner can try once the item is accepted; the plan pauses there. Set when the owner was shown it.
-  milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
+  waitForMe: boolean('wait_for_me').default(false).notNull(), milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
   // The assistant that last changed it; `text` names the one that wrote its text. Both stay after later changes by the owner.
   assistant: jsonb('assistant'),
 }, t => [index('work_plan_items_plan').on(t.planId, t.position), uniqueIndex('work_plan_items_ref').on(t.planId, t.ref), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
+// v0.4.6: changes of a running plan. The change's planning work item holds its turns; this row says what was asked and done.
+export const workPlanChanges = pgTable('work_plan_changes', {
+  id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
+  // Null while an earlier change is open.
+  workItemId: uuid('work_item_id').unique().references(() => workItems.id), sourceItemId: uuid('source_item_id').references(() => workItems.id),
+  // The agent that asked; null for the owner or the assistant.
+  participantId: uuid('participant_id').references(() => roomParticipants.id), assistant: jsonb('assistant'),
+  // The request, with the plan items it names; the earlier refused request that this one repeats.
+  request: jsonb('request').notNull(), items: jsonb('items').default([]).notNull(), repeats: uuid('repeats'),
+  // The written change, its parts for the page, the items it touches and those that waited.
+  change: jsonb('change'), parts: jsonb('parts').default([]).notNull(), touched: jsonb('touched').default([]).notNull(), waited: jsonb('waited').default([]).notNull(),
+  refusals: jsonb('refusals').default([]).notNull(), changesGoal: boolean('changes_goal').default(false).notNull(),
+  // The owner decided to make it after two refusals.
+  insisted: boolean('insisted').default(false).notNull(), reviewerId: uuid('reviewer_id').references(() => roomParticipants.id),
+  state: text('state').default('queued').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).default(sql`clock_timestamp()`).notNull(), decidedAt: timestamp('decided_at', {withTimezone: true}),
+}, t => [index('work_plan_changes_plan').on(t.planId), uniqueIndex('work_plan_changes_one_open').on(t.planId).where(sql`${t.state} = 'open'`),
+  check('work_plan_changes_state', sql`${t.state} IN ('queued','open','applied','refused','declined')`)]);
 // v0.4.1 (P6): the owner's guidance to a running turn, given to its agent without stopping it.
 export const runGuidance = pgTable('run_guidance', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
@@ -588,6 +613,7 @@ export const roomTemplates = pgTable('room_templates', {
 
 export const roomTemplateVersions = pgTable('room_template_versions', {
   templateId: text('template_id').notNull().references(() => roomTemplates.id),
+  suggestedAuthorization: jsonb('suggested_authorization'),
   version: integer('version').notNull(),
   name: text('name').notNull(),
   description: text('description').notNull(),

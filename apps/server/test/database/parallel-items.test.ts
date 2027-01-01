@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: independent items of a plan run at the same time in one room.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -42,7 +43,7 @@ const ready: TurnResultInput = {type: 'ready_for_review', summary: 'Draft ready.
 const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Good.', findings: [], outputs: []};
 /** Starts a plan of [title, maker, reviewer] items; all are independent unless `ordered`. */
 async function start(room: {id: string}, agents: Record<string, Agent>, items: [string, string, string][], ordered: string[] = [], finish?: string) {
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: items.map(([title, maker, reviewer]) =>
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Offsite', items: items.map(([title, maker, reviewer]) =>
     WorkItemCreate.parse({title, brief: `${title}.`, acceptance: ['Done'], makerId: agents[maker]!.seat, reviewerIds: [agents[reviewer]!.seat], ...finish ? {finishInstruction: finish} : {}}))});
   for (const item of plan.items) if (!ordered.includes(item.spec.title)) await store.work.plans.updateItem(plan.id, item.id, {independent: true});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));

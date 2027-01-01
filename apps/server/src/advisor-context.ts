@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import type { z } from '@hono/zod-openapi';
 import { CODE_RULE, publicText, type AdvisorTarget, type AdvisorEvent } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
+import {programOptions} from './step-rules.js';
 import { DomainError } from './errors.js';
 import { closeAdvice } from './advisor-history.js';
 import { markedRow, repeatsNotice, textBy, workTextNotice } from './assistant.js';
@@ -41,7 +42,7 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     itemId = source?.work_item_id ?? null;
     const proposal = kind === 'action' ? (row.request as {decision:Row}).decision : row;
     question = String(proposal.statement ?? row.title);
-    decision = {question, rationale: proposal.rationale, options: row.options, expiresAt: row.expires_at};
+    decision = {question, rationale: proposal.rationale, options: kind==='step' ? programOptions(row.options) : row.options, expiresAt: row.expires_at};
   }
   let planner: string | null = null, reviewers: string[] = [];
   let itemContext: object | null = null, planContext: object | null = null;
@@ -87,9 +88,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     if (kind === 'plan') {
       // Proposal, split and item waits use the underlying item's target.
       if (!plan.decision) return null;
-      if (row.lead_ask) exclude(plan.leadId);
-      // A pause, milestone, limit or acceptance of the plan is Synauta's; only the lead's own question has an asker.
-      asked = row.lead_ask ? plan.leadId ?? null : null;
+      // A pause, milestone, limit or acceptance of the plan is Synauta's: it has no asker.
+      asked = null;
       decisionId = String(row.decision_id);
       question = plan.decision.question;
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};

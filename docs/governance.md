@@ -113,8 +113,8 @@ This is a cooperative workflow boundary. Synauta neither executes the action nor
 semantically verifies every parameter of an arbitrary external tool. The existing
 agent must enforce the declared bounds, honor the outcome and retain its own
 harness permissions. Synauta does not replace that harness or intercept unrelated
-tools. Notifications are a separate pending slice; this preview does not send
-approval email or webhook messages.
+tools. Email and webhook messages about waiting approvals are described
+[below](#daily-digest-and-notifications-development-preview).
 
 ## Peer reviews and decision records
 
@@ -178,10 +178,21 @@ After downtime, one catch-up digest covers changes since the prior cutoff rather
 than sending every missed day's email. Frozen historical reports are not rewritten.
 
 In-app digests need no outbound provider. Optional email and signed Webhook
-notifications cover digests, action-approval requests and outcomes, and open
-agent step requests. A step generates one request per enabled channel with
-the agent name, room name and a link to the room. It omits the operation,
-arguments, options and item title. There is no step outcome notification.
+notifications cover digests and every decision that waits for the owner: work
+items and plans of every kind (questions, sign-ins, blocked and ready work,
+plan approvals, paused plans), action approvals and agent steps. Each decision
+is sent once per enabled channel, by its decision identity, when it has waited
+30 seconds; the decisions that wait within those 30 seconds come in one message.
+A channel gets only the decisions that wait since it was enabled. For each
+decision the message says what to decide, what is recommended, what happens
+without an answer and by when (a default that can be undone gives its time; a
+decision that cannot be undone waits), and which work goes on, with a link to
+its card. A step names only the agent, room and item, never the command.
+Sentences with a link, path or file name, credential, code or command are left
+out; a question or recommendation is sent whole or not at all. Before each
+attempt, the decisions of a queued message are checked again. If one was
+answered or withdrawn, the message is cancelled and the decisions still open go
+out as a new message with its own event ID. There are no outcome notifications.
 These channels do not yet
 notify platform trial-access approvals. Destinations are configured privately by
 the operator; the workspace owner must then enable each channel. The UI displays

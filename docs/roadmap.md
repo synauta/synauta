@@ -1,6 +1,6 @@
 # Product roadmap
 
-Updated 2026-12-16. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
+Updated 2027-01-01. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
 
 ## v0.1 released
 
@@ -92,9 +92,17 @@ Released as 0.4.5 on 2026-12-30. See the [plan](specs/v0.4.5-plan.md), the [acce
 - Permission requests that can lapse and be asked again, and personal sign-in links that only the owner can open.
 - Milestones written to a room's Contitext project, templates edited without a release, and rooms set up from the command line.
 
+## v0.4.6 released: reviewed plans, and one table for what a room may do
+
+Released as 0.4.6 on 2027-01-01. See the [plan](specs/v0.4.6-plan.md), the [acceptance record](verification/v0.4.6-acceptance.md) with its open points, and the [changelog](../CHANGELOG.md).
+
+- One table for what a room may do by itself, and permission cards in plain words.
+- Plans made by one agent and reviewed by another, a goal page that the owner confirms, and reviewed changes while a plan runs.
+- Rules for routine stops, and a lead that is woken only when they do not settle one.
+- A notification for every decision that waits for the owner, and templates that suggest a level.
+
 ## Direction after v0.4
 
-- **v0.4.6.** Plans made by one agent and reviewed by another, a lead that keeps the work moving, one table for what a room may do by itself, and a notification when it needs the owner ([plan](specs/v0.4.6-plan.md)).
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 

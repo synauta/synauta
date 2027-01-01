@@ -160,7 +160,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     },
     async deliverNotifications() {
       for(const owner of (await pool.query<{id:string}>('SELECT id FROM owners ORDER BY id')).rows) {
-        try {const store=new RoomStore(pool,owner.id),notifications=new NotificationStore(store,deps.notificationFactory);await new DigestStore(store,notifications).build();await notifications.approvals();}
+        try {const store=new RoomStore(pool,owner.id),notifications=new NotificationStore(store,deps.notificationFactory);await new DigestStore(store,notifications).build();await notifications.decisions();}
         catch {console.error('Governance reporting unavailable; room scheduling remains independent');}
       }
       const rows=(await pool.query<{owner_id:string}>("SELECT DISTINCT owner_id FROM notification_deliveries WHERE (status='pending' AND next_attempt_at<=clock_timestamp()) OR (status='sending' AND lease_until<=clock_timestamp()) ORDER BY owner_id LIMIT 20")).rows;
@@ -174,8 +174,8 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
       // P10: only owners with a decision past its room's time take defaults, found in one query.
       const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE ${DEFAULTABLE} AND ${DEFAULT_AT} <= now()
-        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.autonomy='milestones' AND p.lead_ask IS NULL AND r.status='active'
-          AND p.briefing->>'reason'='plan_milestone' AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
+        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.reviewer_id IS NULL AND r.status='active'
+          AND p.briefing->>'reason'='plan_milestone' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
       let failed = false;
       for (const row of rows) {
         try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); if (due.has(row.id)) { await store.work.takeDefaults(); await store.work.plans.takeDefaults(); } }

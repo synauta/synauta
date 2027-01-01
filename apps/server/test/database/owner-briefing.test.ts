@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P6 Briefing the owner: every stop for the owner carries a briefing, written by the agent
 // or built by Synauta, in the room's briefing language. The work here is not software.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -154,7 +155,7 @@ it('briefs a connection the connector reports lost as a connection problem', asy
 it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in a running plan', async () => {
   const {room, a, b, maker, reviewer} = await setup('en');
   const steps = ['Book the park', 'Recruit volunteers', 'Arrange waste collection'].map(t => cleanUp(maker.id, reviewer.id, {title: t}));
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', items: steps});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', items: steps});
   let view = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   // Nothing waits for the owner: the plan briefs where it stands (P1).
   expect(view).toMatchObject({state: 'running', briefing: {source: 'system', reason: 'plan_status'}});

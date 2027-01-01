@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: the whole loop of a plan with only the command line. Runs the built CLI as its users do, against a server
 // on a loopback port; the agents are synthetic.
+import {legacyPlan} from './legacy-plan.js';
 import { chatClient } from './chat-client.js';
 import { testSoftware } from './software.js';
 import { spawn, spawnSync } from 'node:child_process';
@@ -22,10 +23,11 @@ import { StepApprovals } from '../../src/step-approvals.js';
 import { createWorkspaces } from '../../src/workspaces.js';
 import { ProtocolRoomStore, chatCapabilities, governanceDocument } from './fixtures.js';
 
+import {page, review} from './goal-fixture.js';
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool = new pg.Pool({connectionString: url, max: 12}), cli = fileURLToPath(new URL('../../../../js/cli.mjs', import.meta.url));
-const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'long-turns', 'work-planning', 'criteria-status', 'plan-lead', 'step-approvals', 'tool-sign-in', 'external-checks'] as const;
+const FEATURES = ['reviewed-plans', 'task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'long-turns', 'work-planning', 'criteria-status', 'plan-lead', 'step-approvals', 'tool-sign-in', 'external-checks'] as const;
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Ran = {code: number | null; json: Json; error: Json; text: string; ms: number};
 let dir: string, home: string, owner: string, key: string, port: number, server: ServerType, workspaces: ReturnType<typeof createWorkspaces>, store: ProtocolRoomStore, runners: RunnerStore;
@@ -73,7 +75,7 @@ const ready: TurnResultInput = {type: 'ready_for_review', summary: 'Draft ready.
 const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Looks good.', findings: [], outputs: [], criteria: [{criterion: 1, status: 'met', reason: 'Checked.'}], briefing};
 const question: TurnResultInput = {type: 'question', question: 'Which day?', options: ['Saturday', 'Sunday'], briefing};
 const proposed = (k: string, title: string, extra: object = {}) => ({key: k, title, brief: `${title} for the clean-up day.`, acceptance: [`${title} is confirmed`], maker: 'maker', reviewers: ['reviewer'], ...extra});
-const proposal = (...items: object[]): TurnResultInput => ({type: 'proposal', summary: 'Two steps.', items, briefing} as never);
+const proposal = (...items: object[]): TurnResultInput => ({type: 'proposal', goalPage: page, summary: 'Two steps.', items, briefing} as never);
 
 async function room(title = `Room ${randomUUID().slice(0, 8)}`) {
   const made = await store.createRoom({title, mode: 'collaborative', limits: {}}), agents: Record<string, {id: string; runner: string}> = {};
@@ -107,20 +109,16 @@ async function assistant(rooms: string[], permissions: object = {}) {
 
 it('takes a goal to an accepted plan with only the command line', {timeout: 90000}, async () => {
   const r = await room();
-  const made = await ok('work', 'plan', '--room', r.title, '--planner', 'planner', '--goal', await file('# Clean-up day\n\nA clean park by spring.'), '--asks', 'every-step');
+  const made = await ok('work', 'plan', '--room', r.title, '--planner', 'planner', '--reviewer', 'reviewer', '--goal', await file('# Clean-up day\n\nA clean park by spring.'));
   expect(made).toMatchObject({title: 'Clean-up day', state: 'draft', waiting: [], items: []});
   const plan = String(made.id), watching = run(['watch', '--plan', plan, '--minutes', '1']);
-  await r.turn('planner', proposal(proposed('park', 'Book the park'), proposed('poster', 'Print posters'), proposed('band', 'Hire a band')));
+  await r.turn('planner', proposal(proposed('park', 'Book the park'), proposed('poster', 'Print posters')));
+  await r.turn('reviewer', review);
   const proposedNow = await watching; answered(proposedNow);
-  expect(proposedNow).toMatchObject({code: 0, json: {result: 'needs_person', plan, waiting: [{kind: 'item', needs: 'review_proposal'}]}});
-  // Review and change the items.
-  expect(await ok('plan', 'item', '--plan', plan, '--item', '1')).toMatchObject({position: 1, title: 'Book the park', brief: 'Book the park for the clean-up day.', acceptance: ['Book the park is confirmed'], maker: '@maker'});
-  expect(await ok('plan', 'edit', '--plan', plan, '--item', '2', '--title', 'Print and hang posters', '--brief', await file('Print twenty and hang them.'), '--acceptance', await file('- Twenty posters hang'), '--after', '1'))
-    .toMatchObject({title: 'Print and hang posters', brief: 'Print twenty and hang them.', acceptance: ['Twenty posters hang'], dependsOn: [expect.stringMatching(/^[A-Z0-9]+-1$/)]});
-  await ok('plan', 'remove', '--plan', plan, '--item', '3');
-  expect(await ok('plan', 'add', '--plan', plan, '--title', 'Thank the volunteers', '--brief', await file('Write a note.'), '--reviewer', 'reviewer', '--after', '2', '--selected', 'no')).toMatchObject({title: 'Thank the volunteers', maker: null});
-  // Start two of the three, follow, answer the question, accept each item.
-  expect(await ok('plan', 'start', '--plan', plan, '--items', '1,2')).toMatchObject({state: 'running', items: [{status: 'queued'}, {status: 'selected'}, {status: 'proposed'}]});
+  expect(proposedNow).toMatchObject({code: 0, json: {result: 'needs_person', plan, waiting: [{kind: 'item', needs: 'confirm_goal'}]}});
+  expect(await ok('work', 'show', '--plan', plan)).toMatchObject({goalPage: page});
+  expect(await ok('plan', 'item', '--plan', plan, '--item', '1')).toMatchObject({title: 'Book the park'});
+  expect(await ok('plan', 'start', '--plan', plan)).toMatchObject({state: 'running', items: [{status: 'queued'}, {status: 'selected'}]});
   await r.turn('maker', question);
   const asked = await ok('watch', '--plan', plan, '--minutes', '1');
   expect(asked.waiting[0]).toMatchObject({needs: 'question', question: 'Which day?', choices: ['Saturday', 'Sunday']});
@@ -145,7 +143,7 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
 
 it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeout: 90000}, async () => {
   const r = await room(), plans = store.work.plans;
-  const plan = await plans.create(r.id, {title: 'Offsite', autonomy: 'every_step', items: [r.spec('Venue'), r.spec('Food')]});
+  const plan = await legacyPlan(plans, r.id, {title: 'Offsite', items: [r.spec('Venue'), r.spec('Food')]});
   expect((await ok('watch', '--plan', plan.id)).waiting[0]).toMatchObject({needs: 'start', exits: [{command: expect.stringContaining('plan start --plan')}]});
   await ok('plan', 'start', '--plan', plan.id);
   expect(await ok('plan', 'pause', '--plan', plan.id)).toMatchObject({state: 'paused', waiting: [{kind: 'plan', needs: 'paused'}]});
@@ -155,16 +153,6 @@ it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeou
   const ended = (await ok('work', 'show', '--plan', plan.id)).waiting[0];
   await offered(exitOf(ended, '-1 again').command);
   expect((await plans.get(plan.id)).items[0]!).toMatchObject({status: 'queued'});
-  // A lead that asks: the option itself is the command.
-  await plans.update(plan.id, {lead: {participantId: r.agents.planner!.id, integration: ''}});
-  await r.turn('maker', ready); await r.turn('reviewer', approve);
-  await ok('work', 'accept', '--item', (await plans.get(plan.id)).items[0]!.workItemId!);
-  await r.turn('planner', {type: 'lead', summary: 'Merged.', outputs: [], items: [], guidance: null, ask: {question: 'It\'s 80 euros. Pay?', options: ['Yes, it\'s fine', 'No'], recommendation: 'Yes.'}, briefing} as never);
-  const lead = (await ok('watch', '--plan', plan.id)).waiting[0];
-  expect(lead).toMatchObject({kind: 'plan', question: 'It\'s 80 euros. Pay?'});
-  const old = exitOf(lead, 'it\'s fine').command as string;
-  expect(await offered(old)).toMatchObject({state: 'running'});
-  expect((await r.claim('planner')).task?.work?.carry).toContain('Yes, it\'s fine');
   // The same command again names a wait that is over.
   const late = await run(['plan', 'pause', '--plan', plan.id, '--wait', 'aaaaaaaaaa']);
   expect(late).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
@@ -217,7 +205,7 @@ it('offers identical numbered reasons in the CLI and MCP, with waivers reserved 
 });
 
 it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60000}, async () => {
-  const r = await room(), plan = await store.work.plans.create(r.id, {title: 'Offsite', items: [r.spec('Venue')]});
+  const r = await room(), plan = await legacyPlan(store.work.plans, r.id, {title: 'Offsite', items: [r.spec('Venue')]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   const turn = await r.claim('maker'), before = run(['watch', '--room', r.id, '--minutes', '1']);
   await new Promise(resolve => setTimeout(resolve, 2500));
@@ -282,7 +270,7 @@ it('lists in the inbox what the page lists, with a way out for each, and decides
   // An action and a Council decision, as their agents leave them.
   await new GovernanceStore(store).save(governanceDocument, null);
   const {action, decision} = await governance(r);
-  await store.work.plans.create(r.id, {title: 'Paused', items: [r.spec('Food')]}).then(async p => { await store.work.plans.start(p.id, [p.items[0]!.id]); await store.work.plans.control(p.id, 'pause'); });
+  await legacyPlan(store.work.plans, r.id, {title: 'Paused', items: [r.spec('Food')]}).then(async p => { await store.work.plans.start(p.id, [p.items[0]!.id]); await store.work.plans.control(p.id, 'pause'); });
   const inbox = await ok('inbox');
   expect(inbox.waiting.map((x: Json) => x.kind).sort()).toEqual(['action', 'decision', 'plan', 'step']);
   for (const x of inbox.waiting as Json[]) { expect(x.link).toContain('/#'); for (const e of x.exits as Json[]) expect(e.command, `${x.kind} ${e.do}`).toMatch(/^synauta /); }
@@ -309,7 +297,7 @@ async function governance(r: Awaited<ReturnType<typeof room>>) {
 }
 
 it('tells an assistant which permission is missing and where the owner can do it', {timeout: 90000}, async () => {
-  const mine = await room(), other = await room(), plan = await store.work.plans.create(mine.id, {title: 'Offsite', autonomy: 'every_step', items: [mine.spec('Venue')]});
+  const mine = await room(), other = await room(), plan = await legacyPlan(store.work.plans, mine.id, {title: 'Offsite', items: [mine.spec('Venue')]});
   await assistant([mine.id]);
   const as = (...args: string[]) => run([...args, '--assistant'], 'assistant'), link = `http://127.0.0.1:${port}/#room=${mine.id}&plan=${plan.id}`;
   const start = await as('plan', 'start', '--plan', plan.id);
@@ -493,10 +481,12 @@ it('records the SDK path from room creation through a proposal, current answers 
   const id = String(made.id);
   await assistant([id],{startPlans:true,acceptWork:true});
   const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
-  const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner',asks:'every-step'})).id;
+  const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner',reviewer:'reviewer'})).id;
+  // With three agents the third would lead the plan; here it makes the item, so the plan runs without a lead.
+  await store.work.plans.update(String(plan),{lead:null});
   expect(await call('watch',{plan})).toHaveProperty('poll');
   await turn(2,proposal(proposed('park','Book the park')));
-  await call('plans',{action:'edit',plan,item:'1',title:'Choose a park'});
+  await turn(1,review);
   expect(await call('plans',{action:'start',plan})).toMatchObject({state:'running'});
   const item = (await store.work.plans.get(String(plan))).items[0]!.workItemId!;
   const answers = [{label:'Use the park',text:'Choose the park. Do not pay.',recommended:true},{label:'Use the hall',text:'Reserve the hall.'}];
@@ -519,11 +509,11 @@ it('records the SDK path from room creation through a proposal, current answers 
     previous = wait;
   }
   await turn(0,ready,answers[1]!.text); await turn(1,approve);
-  expect(await call('work',{action:'accept',item})).toMatchObject({state:'accepted'});
+  // A room an assistant makes is Balanced: the reviewed item is accepted without the owner.
   expect(await call('plans',{action:'show',plan})).toMatchObject({outcome:'completed'});
-  expect(calls.slice(0,5)).toEqual(['rooms create','propose_plan','watch','plans edit','plans start']);
+  expect(calls.slice(0,4)).toEqual(['rooms create','propose_plan','watch','plans start']);
   expect(calls.filter(s=>s==='plans answer')).toHaveLength(2);
-  expect(calls.slice(-2)).toEqual(['work accept','plans show']);
+  expect(calls.at(-1)).toBe('plans show');
   await client.close();
 });
 
@@ -573,12 +563,12 @@ it.each([0,1,2,3,4,5,6,7])('matches the CLI with Start, Accept and Create mask %
   for (const [name,args] of [
     ['work',{action:'signed-in'}],['work',{action:'refuse-step'}],['work',{action:'extend'}],
     ['work',{action:'accept','waive-checks':true}],['plans',{action:'edit',plan:randomUUID(),limits:{}}],
-    ['rooms',{action:'create',title:'Unsafe',template:'general',standingGrants:[]}],
+    ['rooms',{action:'create',title:'Unsafe',template:'general',authorization:{level:'hands_off'}}],
     ['inbox',{action:'decide'}],['request_approval',{}],['consume_approval',{}]
   ] as const) await expect(raw(name,args)).rejects.toMatchObject({code:-32602});
-  const plan = await store.work.plans.create(a.id,{title:'Venue',autonomy:'every_step',items:[a.spec('Map')]});
+  const plan = await legacyPlan(store.work.plans, a.id,{title:'Venue',items:[a.spec('Map')]});
   await compare(['plan','edit','--plan',plan.id,'--item','1','--title','Map'],'plans',{action:'edit',plan:plan.id,item:'1',title:'Map'});
-  const other = await store.work.plans.create(b.id,{title:'Venue',autonomy:'every_step',items:[b.spec('Map')]});
+  const other = await legacyPlan(store.work.plans, b.id,{title:'Venue',items:[b.spec('Map')]});
   await compare(['work','show','--plan',plan.id],'plans',{action:'show',plan:plan.id});
   await compare(['watch','--plan',plan.id],'watch',{plan:plan.id});
   await compare(['plan','item','--plan',plan.id,'--item','1'],'plans',{action:'item',plan:plan.id,item:'1'});
@@ -620,8 +610,8 @@ it.each([0,1,2,3,4,5,6,7])('matches the CLI with Start, Accept and Create mask %
     'propose_plan',{room:b.id,goal,planner:'planner'});
   const draft = String(proposed.id);
   await refused(['work','plan','--plan',draft,'--text','Revise'],'plans',{action:'revise',plan:draft,text:'Revise'});
-  const removable = await store.work.plans.create(a.id,{title:'Extra',items:[]});
-  const second = await store.work.plans.create(b.id,{title:'Extra',items:[]});
+  const removable = await legacyPlan(store.work.plans, a.id,{title:'Extra',items:[]});
+  const second = await legacyPlan(store.work.plans, b.id,{title:'Extra',items:[]});
   await compare(['plan','stop','--plan',removable.id],'plans',{action:'stop',plan:second.id});
   const aWork = await store.work.create(a.id,a.spec('Extra')), bWork = await store.work.create(b.id,b.spec('Extra'));
   await compare(['work','stop','--item',aWork.id],'work',{action:'stop',item:bWork.id});

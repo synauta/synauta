@@ -141,7 +141,14 @@ disconnected, it says so and asks to connect again instead.
 
 ### Approvals
 
-Some agents ask before a step, for example before writing a file outside their folder. Whether they ask is the agent's own setting; Synauta does not change it.
+Some agents ask before a step, for example before writing a file outside their folder. Synauta never changes the agent's own settings. When steps are answered in Synauta, the connector starts each work item's session in the mode in which the program asks, also when it reopens a session, and only if the program had a mode that asks less. If the program does not confirm that mode, the room says so.
+
+What each program does in a work item:
+
+- **Claude Code** asks before each command, file read and file change. Synauta allows these without a question, and records each one: reading and changing ordinary files in the item's copy, the repository commands that the owner allowed, and a short fixed list of commands: `pwd`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `git status`, `git diff`, `git log`, `git add` and `git commit`. Every path must stay in the copy, also through links, and may not look like sign-in data. Synauta recognises possible sign-in data by file and folder names, not by content. This also counts for files that the command does not name: the changed files that `git diff`, `git add` or `git commit` takes up, and every file that a folder search can meet. Only program source files, such as `token.ts`, may appear there whatever their name. Joined commands count only if each part is on the list. A commit asks when the repository has git hooks. Everything else asks the owner.
+- **Codex** keeps its own mode and works in its own sandbox. It does not ask before it changes files in the item's copy or runs commands in the sandbox. It can read any file your account can read, also outside the item's copy and files with sign-in data. In its usual mode its own automatic review, not the owner, decides about steps outside the sandbox.
+- **Hermes** asks before it changes a file. It does not ask before it reads files or runs most commands, also outside the item's copy. To make it ask before every command, add `terminal: ask` under `approvals.tools` in the settings of its profile. Its file reading still does not ask.
+- **Grok Build and custom programs** decide themselves. Synauta does not know what they do without asking.
 
 Claude Code and Grok Build may also ask before they use the room tools that Synauta gives them for the turn, such as reporting progress or submitting a result. The connector allows each such call once by itself, because these tools check the turn themselves. It recognizes them by the exact server name `synauta_room` and tool name. Do not give another MCP server that name: Grok Build does not say where a server comes from. Commands, file changes and all other tools still ask.
 

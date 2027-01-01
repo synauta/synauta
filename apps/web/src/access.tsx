@@ -38,7 +38,7 @@ export function AssistantLimits() {
     <h3>In the rooms you choose, it can</h3>
     <ul><li>read everything, including files</li><li>write messages, send files and save messages to the room’s project</li><li>create and change plans and work items, and add notes and guidance</li><li>answer agents&rsquo; questions, send work back, and pause or stop work</li></ul>
     <h3>It can never</h3>
-    <ul><li>see or use your other rooms</li><li>approve a step an agent asks you to allow, or answer an agent&rsquo;s sign-in</li><li>manage sign-ins or connections, or change members, settings or rules after creation</li><li>change standing approvals, delegation or required checks</li><li>raise a time or cost limit</li><li>give your approval to publish, deploy, delete, spend or message other people</li></ul>
+    <ul><li>see or use your other rooms</li><li>approve a step an agent asks you to allow, or answer an agent&rsquo;s sign-in</li><li>manage sign-ins or connections, or change members, settings or rules after creation</li><li>change what a room may do by itself, or its required checks</li><li>raise a time or cost limit</li><li>give your approval to publish, deploy, delete, spend or message other people</li></ul>
   </div>;
 }
 function CreationChoices({value, change}: {value:Creation; change:(next:Creation)=>void}) {
@@ -83,7 +83,7 @@ export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomCh
     <fieldset className="assistant-fields" disabled={disabled}><legend>It may also</legend>
       <label><input type="checkbox" checked={value.startPlans} onChange={e => change({...value, startPlans: e.target.checked})}/><span><strong>Start plans</strong><small>Start and resume plans and work items, and run an item again. When this is off, it prepares them and you start them.</small></span></label>
       <label><input type="checkbox" checked={value.acceptWork} onChange={e => change({...value, acceptWork: e.target.checked})}/><span><strong>Accept work</strong><small>Accept finished work, proposals and plans for you. When this is off, only you accept them.</small></span></label>
-      <small>A plan that accepts work by itself, because it asks only at milestones or has a lead, needs both.</small>
+      <small>A plan that accepts work by itself, because its room accepts reviewed work, needs both.</small>
       <label><input type="checkbox" checked={Boolean(value.createRooms)}
         onChange={e => change({...value,createRooms:e.target.checked ? {agentIds:[],projects:[]} : null})}/>
         <span><strong>Create rooms</strong><small>Use a site or personal template and choose a repository. The assistant gets access to each room it creates. Turning this off keeps existing room access.</small></span></label>

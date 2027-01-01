@@ -17,3 +17,11 @@ External contributions are currently blocked by the [CLA gate](docs/contributing
 ## Local workspace hygiene
 
 Use the canonical product checkout for sequential work and switch branches there. Do not create a new sibling checkout for every PR. If genuinely concurrent work requires an isolated worktree, keep it in an agreed development-worktree location and retire it when work is integrated. Before removing or moving one, check uncommitted files, ignored local state, active processes and runtime references; preserve required backups and configuration outside Git.
+
+## Database snapshots
+
+Keep only the newest snapshot in `apps/server/migrations/meta`, beside `_journal.json`. After `pnpm db:generate`, delete the older snapshot; `pnpm lint` fails until you do. Never delete or edit the SQL migrations or the journal.
+
+## Counting lines
+
+`pnpm count:lines [ref]` prints the product, test, docs and script lines of the current commit and the difference from a ref, `v0.4.5` by default. Commit first: it does not read uncommitted changes. The definitions are in `scripts/count-lines.mjs`; generated files are left out.

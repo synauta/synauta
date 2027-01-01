@@ -25,12 +25,12 @@ import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepApprovalOptionInput, type GrantUseInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepFacts, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
 export class ProtocolError extends Error {
-  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false, readonly code?: string) {
+  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false, readonly code?: string, readonly problem?: string) {
     super(message);
   }
 }
@@ -73,8 +73,8 @@ export type TurnChannel = {
   delivered(ids: string[]): Promise<void>;
 };
 /** One agent step the owner answers in Synauta, with the agent's own options. */
-export type StepQuestion = {requestedAt?:string;requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
-export type StepAnswer = {status:'selected'|'lapsed'|'expired'|'cancelled';optionId:string|null};
+export type StepQuestion = {facts?:StepFacts;recheck?:()=>Promise<boolean>;waiting?:()=>Promise<void>;requestedAt?:string;requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
+export type StepAnswer = {refusal?:string;status:'selected'|'lapsed'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
   advise?(instanceId:string, context:string, signal:AbortSignal):Promise<string>;
   concurrency?(instanceId:string):number;
@@ -98,7 +98,6 @@ export interface Executor {
     submitResult?: SubmitResult,
     /** Present only when the server negotiated `long-turns`. */
     turn?: TurnChannel,
-    useGrant?: (grant: GrantUseInput) => Promise<boolean>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -201,12 +200,12 @@ export class RunnerClient {
         : AbortSignal.timeout(35000),
     });
     if (!response.ok) {
-      const error=await response.json().catch(()=>null) as {error?:string;minimumVersion?:string;protocol?:{min:number;max:number}}|null;
+      const error=await response.json().catch(()=>null) as {error?:string;problem?:unknown;minimumVersion?:string;protocol?:{min:number;max:number}}|null;
       if(error?.error==='runner_unsupported' && response.status===409){
         // Never display server-provided text or retry a policy refusal as a schema downgrade.
         throw new ProtocolError(409,RUNNER_UPGRADE,true,'runner_unsupported');
       }
-      throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined);
+      throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined,typeof error?.problem==='string'?error.problem.slice(0,1000):undefined);
     }
     return response.json() as Promise<unknown>;
   }
@@ -259,7 +258,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'plan-changes','step-rules','reviewed-plans','release-restore','ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -581,7 +580,7 @@ export class RunnerClient {
           if(!work.features?.includes('step-approvals')||controller.signal.aborted)return cancelled;
           const both=AbortSignal.any([signal,controller.signal]),fencingToken=work.lease.fencingToken;
           const path='/v1/runs/'+work.lease.runId+'/step-approvals';
-          const {requestedAt, ...request}=question;
+          const {requestedAt, facts, recheck, waiting, ...request}=question;
           const clock=work.features.includes('step-clock');
           const readState=(value:unknown)=>{
             const state=StepApprovalState.parse(value);
@@ -600,8 +599,17 @@ export class RunnerClient {
           try {
             const secret=readSecret(this.config.credentialFile),hide=(text:string)=>text.replaceAll(secret,'[redacted]');
             // Not aborted with the agent's request: the server may have stored it, and then it has to be closed.
-            let state=readState(await this.retry(path,{fencingToken,...request,...(clock ? {requestedAt} : {}),title:hide(question.title),detail:hide(question.detail)},controller.signal));
+            const body={fencingToken,...request,...(clock ? {requestedAt} : {}),title:hide(question.title),detail:hide(question.detail),
+              ...facts && work.features.includes('step-rules') ? {facts:{...facts,target:facts.target && hide(facts.target),agentReason:facts.agentReason && hide(facts.agentReason)}} : {}};
+            let state=readState(await this.retry(path,body,controller.signal));
+            if(state.recheck){
+              if(!recheck || !await recheck() || both.aborted)return cancelled;
+              // The second POST consumes this one request. Never retry an uncertain answer.
+              state=readState(await this.request(path,{...body,use:state.recheck},both));
+              if(state.recheck)return cancelled;
+            }
             id=state.id;
+            if(state.status==='pending')await waiting?.();
             while(state.status==='pending'){
               both.throwIfAborted();
               const delay=state.expiresAt ? Math.max(1,Math.min(2000,Date.parse(state.expiresAt)-Date.now())) : 2000;
@@ -615,7 +623,7 @@ export class RunnerClient {
             if(controller.signal.aborted)return cancelled;
             if(signal.aborted || (state.status==='selected' && state.expiresAt && Date.now()>=Date.parse(state.expiresAt)
               && question.options.some(o=>o.optionId===state.optionId && o.kind.startsWith('allow')))){await lapse();return lapsed;}
-            return {status:state.status,optionId:state.optionId};
+            return {status:state.status,optionId:state.optionId,...state.refusal ? {refusal:state.refusal} : {}};
           } catch {
             if(controller.signal.aborted)return cancelled;
             await lapse();return lapsed;
@@ -628,20 +636,12 @@ export class RunnerClient {
           // A rejected result consumes no event sequence, so the agent can correct it within the turn.
           const next=eventQueue.then(async()=>{
             try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
-            catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
+            catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.problem?`${error.code}: ${error.problem}. Correct the result and submit again`:error.code??'turn_result_rejected';return;}throw error;}
           });
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
           await next;return outcome;
         },
         channel,
-        async grant => {
-          if (!work.features?.includes('standing-grants') || controller.signal.aborted) return false;
-          try {
-            const response = await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',
-              {grant, fencingToken: work.lease.fencingToken}, controller.signal);
-            return (response as {ok?: unknown})?.ok === true && !controller.signal.aborted;
-          } catch { return false; }
-        },
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');

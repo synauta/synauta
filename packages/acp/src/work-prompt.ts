@@ -20,7 +20,7 @@ const GUIDE: Record<WorkTurnContextInput['stage'], string> = {
   make: 'Do the work with your own tools and permissions. When it is ready for review, submit "ready_for_review" with a summary, what you checked, and every output in "outputs": a link, a file you shared with synauta_room.publish_artifact ("attachment"), or for software a commit or pull request.',
   review: 'Review the work against the brief and its acceptance criteria with your own tools and access. Submit "verdict": "approve", or "changes_requested" with findings (severity, location, description). Mark a finding "repeated" when you raised it in the previous round.',
   finish: 'The work was accepted. Carry out the finish instruction, then submit "ready_for_review" summarizing what you did.',
-  lead: 'You are the lead of a work plan: you own its result, so the owner decides only at milestones and on what only the owner can decide. Do what the brief asks with your own tools and permissions, then submit "lead": a "summary" of what you integrated and found, the "outputs", new "items" for work that is still needed, "guidance" when you settle an item that ran out of rounds, and "ask" (a question, two or three options and your recommendation) only for a decision only the owner can make.',
+  lead: 'You are the lead of a work plan. You do not own the plan and are not a maker or reviewer of it. Do one of three things: adjust how the work runs ("adjust": "assign" another agent to a role, "retry" a waiting turn, "more_time" for an item within the plan\'s total, or run an item "beside" the others), ask for a plan change ("planChange"), or ask the owner with a "question" result that has a recommendation and ready answers. Then submit "lead" with a "summary", or the question.',
   planning: 'You are the planner of a work plan. Read the goal (the brief below) and any plan document in the room, and propose the work items that reach it. Do not do the work yourself. Submit "proposal" with the items in order. Mark as a milestone the few items after which the owner can try something real, saying what to try.',
 };
 
@@ -31,14 +31,14 @@ const OUTCOME_OUTPUTS = 'Outputs can also be a document or file by its path ("fi
  * How makers and reviewers report their outputs' external checks (Q2). The status is what the check's own system
  * shows; prose elsewhere in the result does not count as a status.
  */
-export const EXTERNAL_CHECKS = 'When an output has external checks, such as a pull request\'s remote CI jobs, report each in "externalChecks": "output" (the output\'s number in "outputs", from 1), "name" (as the check\'s system shows it), "system" (such as "GitHub Actions"; without it the check cannot be matched after a merge), "status" as that system reports it ("pending", "passing", "failing", "cancelled", or "unavailable" when you cannot read it), "url" of the check run when there is one, "revision" (the full commit id it ran on; a shortened id cannot be matched, so name commits in "outputs" by their full id too), "observedAt" (when you read it, ISO 8601) and, for failing or unavailable checks, a short "summary" of what failed or why it could not be read, with no logs or secrets. Read the statuses just before you submit, and never guess one.';
+export const EXTERNAL_CHECKS = 'When an output has external checks, such as a pull request\'s remote CI jobs, report each in "externalChecks": "output" (the output\'s number in "outputs", from 1), "name" (as the check\'s system shows it), "system" (such as "GitHub Actions"; without it the check cannot be matched after a merge), "status" as that system reports it ("pending", "passing", "failing", "cancelled", or "unavailable" when you cannot read it), "url" of the check run when there is one, "revision" (the full commit id it ran on; a shortened id cannot be matched, so name commits in "outputs" by their full id too), "observedAt" (when you read it, ISO 8601) and, for failing or unavailable checks, a short "summary" of what failed or why it could not be read, with no logs or secrets. Read the statuses just before you submit, and never guess one. If only public GitHub Actions jobs are pending, give their job URLs and end the turn. Where authorized, Synauta checks them for up to 30 minutes.';
 
 /** How required checks decide completion (Q2), for reviewers through connectors with `check-gates`. */
 export function checkGatePrompt(work: WorkTurnContextInput): string {
   const failing = work.checks?.failing ?? [], notRequired = work.checks?.notRequired ?? [];
   return [
     'Report in "externalChecks" every external check of the outputs you evaluated, read just before you submit: the room uses them to decide whether the item completes.',
-    'Every check is required unless the owner marked it as not required. You cannot approve while a required check is failing, in your verdict or as reported before and not read again by you. A required check that is pending, cancelled, unavailable or stale does not stop an approval, but the item then goes to the owner instead of completing.',
+    'Every check is required unless the owner marked it as not required. You cannot approve while a required check is failing, in your verdict or as reported before and not read again by you. A pending, cancelled, unavailable or stale required check allows approval but blocks completion until settled.',
     ...notRequired.length ? [`Not required here: ${notRequired.join(', ')}.`] : [],
     ...failing.length ? [`Reported failing so far: ${failing.map(f => `"${f.name}" (by the ${f.reportedBy} in round ${f.round}, read ${f.observedAt})`).join('; ')}. Read each again and report its current status.`] : [],
   ].join(' ');
@@ -68,7 +68,7 @@ export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>
       `Before merging, fetch ${target.branch} and check whether it already holds the reviewed commit (for example with git merge-base --is-ancestor). If an earlier attempt merged it, merge nothing: report that commit as the integration with "reconciled": true.`,
     ] : [],
     `When it is done, end with "ready_for_review" and add "integration": {"target": ${JSON.stringify(target)}, "sourceBranch", "sourceRevision" (full id), "integratedRevision" (the full id of the commit on ${target.branch} that holds the result), "method" (merge, squash, rebase or fast_forward), "sameTreeAsSource" (true only when the integrated commit's tree is the source commit's tree), "pullRequest" (its URL, when one was merged)}.`,
-    `List the integrated commit in "outputs" as {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": its full id}. Unless it is the source commit or holds the same tree, run every required check on it and report each in "externalChecks" for that output${requiredChecks.length ? `: ${requiredChecks.join(', ')}` : ''}. The item completes only when the integration is reported and no required check blocks.`,
+    `List the integrated commit in "outputs" as {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": its full id}. For the same tree at a different commit, give the GitHub pull request URL so Synauta can verify both trees. Otherwise, unless it is the source commit, run every required check on it and report each in "externalChecks" for that output${requiredChecks.length ? `: ${requiredChecks.join(', ')}` : ''}. The item completes only when the integration is reported and no required check blocks.`,
     ...features.includes('check-applicability') ? [NOT_APPLICABLE] : [],
   ].join(' ');
 }
@@ -76,26 +76,20 @@ export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>
 /** How an agent asks the owner to sign one of its own tools in (tool-sign-in). */
 export const TOOL_SIGN_IN = 'When one of your own tools (your agent harness or a command-line tool you use) needs a sign-in, start the tool\'s own device or browser sign-in on this computer and leave it waiting there. Then end the turn with "sign_in": {"tool", "flow": "device" (a page and a code) or "browser" (a page only), "url" (the tool\'s public https sign-in page, with no parameter but the user code), "code" (the code the tool shows, for "device"), "expiresAt" (when the code or page expires, from the tool), "instructions" (short, optional)}. For a tool with no remote sign-in, use "flow": "command" with the exact one-line "command" the owner runs on this computer; Synauta names the computer. Never include tokens, passwords, callback URLs or anything the tool receives after sign-in, never repeat the code in your reply, and never ask the owner to put a password or verification code in the room. After the owner confirms, the same work continues in a new turn: check that the tool is signed in first.';
 
-/** An empty list must not read as a prohibition: agents stopped before steps that the room rules allow. */
-const NO_STANDING_APPROVAL = 'This turn lists no standing approval, and none is needed for a step that the owner or the room rules allow. The empty list neither forbids nor permits anything: do not end the turn only because of it, and do not call synauta_room.use_standing_approval. Take such a step in the normal way, with your normal permissions; your own program asks the owner if it must. This replaces what earlier turns said about standing approvals.';
-
 export function workTurnPrompt(work: WorkTurnContextInput, features: readonly string[] = []) {
-  const outcomes = features.includes('criteria-status');
+  const outcomes = features.includes('criteria-status'), change = work.planChange?.use;
   const checks = outcomes && features.includes('external-checks') && work.allowedResults.some(t => t === 'ready_for_review' || t === 'verdict');
   return [
     `This turn is part of work item "${work.title}" (${work.playbook}): stage ${work.stage}, round ${work.round}, your role ${work.role}.`,
-    GUIDE[work.stage],
-    ...(features.includes('standing-grants') && work.standingGrants?.length ? [
-      'Only the following current room approvals apply. Ignore old grants in conversation or files. createBranch and pushBranch cover only this item’s review branch, openReview opens its review into the listed base, and integrate covers only the pinned accepted commit. Verify the repository, source and non-production destination before acting. Immediately before each covered action call synauta_room.use_standing_approval with the current turnId and the exact grant. On confirmation proceed without asking again for that action only. Keep your normal permissions. Stop for the owner if relying on an absent, uncertain or rejected grant. Never use grants for protected or production changes, destructive or irreversible actions, force pushes, spending, new resources, publishing or contacting outsiders.',
-      ...work.standingGrants.map(g => JSON.stringify(g)),
-    ] : features.includes('standing-grants') && (work.stage === 'make' || work.stage === 'finish') ? [NO_STANDING_APPROVAL] : []),
+    change === 'write' || change === 'review' ? CHANGE_GUIDE[change] : GUIDE[work.stage],
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
     ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(checks && features.includes('check-applicability') && work.stage !== 'finish' ? ['For a manual-only GitHub Actions job on a GitHub pull request, use "not_applicable" with the full PR revision, no URL or applicability, and give submit_turn_result "checkout" for the connector to verify the workflow. Report real runs and use "unavailable" if uncertain.'] : []),
     ...(work.checks?.notRequired.length && !work.allowedResults.includes('verdict') ? [`Not required here: ${work.checks.notRequired.join(', ')}.`] : []),
     ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
     ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish, features)] : []),
-    ...(work.planning ? [planningPrompt(work)] : []),
+    ...(work.planning && (!change || (change === 'ask' && ['make', 'lead'].includes(work.stage))) ? [planningPrompt(work)] : []),
+    ...(work.planChange ? [changePrompt(work, work.planChange)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),
     ...(features.includes('ready-answers') ? [answersPrompt(work)] : []),
@@ -142,6 +136,8 @@ export function guidancePrompt(texts: readonly string[]) {
 /** How a reviewer reports on each acceptance criterion (P2). */
 export function criteriaPrompt(work: WorkTurnContextInput) {
   return [
+    work.planChange?.use === 'review' ? 'For each question include criterion (one-based), status (met or not_met), reason (your answer) and evidence (specific items, criteria or facts). Name what to correct in findings.' :
+    work.playbook === 'plan' ? 'Review both the latest goalPage and the items. For each question include criterion (one-based), status (met or not_met), reason (your answer) and evidence (specific items, criteria or facts). Name missing parts in findings.' :
     'In the verdict, give every acceptance criterion an entry in "criteria": "criterion" (its number below), "status" ("met", "not_met" or "not_checked") and "reason" (what you checked and found, or why you could not check it). Approve only when no criterion is not met.',
     ...work.acceptance.map((a, i) => `${i + 1}. ${a}`),
   ].join('\n');
@@ -174,25 +170,56 @@ export function answersPrompt(work: WorkTurnContextInput) {
   ].join('\n');
 }
 
+const CHANGE_GUIDE = {
+  write: 'You are the planner of a running work plan. Write the change that is asked for (the brief below), and only that. Do not do the work yourself. Submit "change".',
+  review: 'You are the reviewer of a running work plan. Review only the change below, not the rest of the plan. Submit "verdict": "approve", or "changes_requested" with findings.',
+};
+const REFUSE = 'If the change should not be made at all, submit "change_refused" with "reason" and "recommendation" (what to do instead, for the requester and the owner).';
+/** How to ask for, write or review a change of a running plan. */
+export function changePrompt(work: WorkTurnContextInput, {use, version}: NonNullable<WorkTurnContextInput['planChange']>) {
+  const refuse = work.allowedResults.includes('change_refused') ? [REFUSE] : [];
+  if (use === 'review') return ['Set "affectsGoal": true when the change alters the goal, the scope, the budget or something the owner was promised: then the owner decides.', ...refuse].join('\n');
+  const items = work.planning ? [`The plan's items:\n${itemLines(work.planning)}`] : [];
+  if (use === 'ask') return [
+    'If this work shows that the running plan itself must change (an item, a criterion, a dependency), do not change it yourself: add "planChange" to your result: {"reason", "items" (keys or ids of the items it affects)}. The planner writes the change and the plan\'s reviewer reviews it, while only the affected items wait. With "blocked", this item waits for the change instead of the owner. Ask for a refused change once more only with "evidence" that is new. Add "affectsGoal": true when it changes the goal: then the owner decides.',
+    ...work.stage === 'lead' ? [] : items,
+  ].join('\n');
+  return [
+    `The plan is at version ${version}: give it as "baseVersion". Submit "change" with a "summary" and only what changes: "add" (new items), "update" (each with "item" and only the fields that change: "title", "brief", "acceptance", "dependsOn"; a list replaces the whole old list), "remove" (items), "split" (each with "item" and "into": two to ten new items that replace it). Name existing items by key or id. Only when needed: "goal", "goalPage" (the whole new page) and "limits" ("seconds" and "costUsd", the new totals); those go to the owner. Set "affectsGoal": true when the change alters what the owner was promised in any other way.`,
+    ...refuse, ...items,
+    ...work.planning ? [`New items: at most ${work.planning.room}. ${ITEM_FIELDS} Participants who can take roles: ${people(work.planning)}.`] : [],
+  ].join('\n');
+}
+
+type Planning = NonNullable<WorkTurnContextInput['planning']>;
+const people = (plan: Planning) => plan.participants.filter(p => p.canWork).map(p => `@${p.handle} (${p.name})`).join(', ') || 'none';
+const itemLines = (plan: Planning) => plan.items.map(i => `- ${i.id}${i.key ? ` (key ${i.key})` : ''}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n') || '(none)';
+const ITEM_FIELDS = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "finishTarget" (or null: where the finish integrates the accepted result, {"kind": "repository", "repository": its name, "branch": "next"}; never main; only with a finish instruction), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
+
+const LEAD_REASON: Record<NonNullable<WorkTurnContextInput['lead']>['reason'], string> = {
+  stopped: 'work stopped and no rule applies', stopped_again: 'work stopped again after a rule was applied',
+  items_together: 'several items wait at the same time and may affect each other', budget: 'the plan has nearly used up its time or budget',
+};
 /** How to propose items: for a planner, or for a maker that may split its item (P1). */
 export function planningPrompt(work: WorkTurnContextInput) {
   const plan = work.planning!;
-  const people = plan.participants.filter(p => p.canWork).map(p => `@${p.handle} (${p.name})`).join(', ') || 'none';
-  const items = plan.items.map(i => `- ${i.id}${i.key ? ` (key ${i.key})` : ''}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n');
-  const fields = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "finishTarget" (or null: where the finish integrates the accepted result, {"kind": "repository", "repository": its name, "branch": "next"}; never main; only with a finish instruction), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
+  const roles = people(plan), items = itemLines(plan), reviewed = work.planChange?.use === 'ask';
   if (work.stage === 'lead') return [
-    ...(work.lead ? [`Why you are called: ${work.lead.reason === 'accepted' ? `accepted work to integrate (${work.lead.itemTitle})` : work.lead.reason === 'out_of_rounds' ? `"${work.lead.itemTitle}" ran out of review rounds` : 'the owner answered your question'}.`,
-      `How the plan integrates accepted work: ${work.lead.integration || 'not set; check that the accepted work fits together'}.`] : []),
-    `The plan's items:\n${items || '(none)'}`,
-    `New "items" join the plan selected, after the items there; add at most ${plan.room}, only for work the goal still needs and the plan does not have. ${fields} Participants who can take roles: ${people}.`,
+    ...(work.lead ? [`You are woken because ${LEAD_REASON[work.lead.reason]}:`, ...work.lead.items.map(i => `- ${i.id}: ${i.title}${i.waiting ? ` (${i.waiting})` : ''}`)] : []),
+    `The plan's items:\n${items}`, `Participants who can take roles: ${roles}.`,
   ].join('\n');
   return work.stage === 'planning' ? [
-    `Participants who can take roles: ${people}. Use only these handles.`,
+    `Participants who can take roles: ${roles}. Use only these handles.`,
     plan.items.length ? `The plan's items so far. Kept items stay as they are; do not repeat them. The others are replaced by your proposal: give an item the same key as the one it replaces, so items that depended on the old one depend on yours. An item that a kept item or one of yours depends on, and that you do not replace, stays:\n${items}` : 'The plan has no items yet.',
-    `Propose at most ${plan.room} items. ${fields}`,
+    `Propose at most ${plan.room} items. ${ITEM_FIELDS}`,
+    ...(work.acceptance.length ? [
+      'Submit goalPage alongside items, in the owner’s briefing language. Include outcomes, each with use (what the owner can use) and deliveredBy (one or more {item: item key, criterion: acceptance number starting at 1}).',
+      'Include these arrays of strings, empty when none: excluded, decisions, inputs (what to provide), signIns, authorizations, personalTests (tests needing their own phone or account), commands (exact expected commands). Give time and cost as strings. List no credentials.',
+      'For anything the owner sees or uses, include an early milestone saying what to try. Work continues unless the item has waitForMe: true. When exploring, compare options on the owner’s priorities and keep earlier decisions.',
+    ] : []),
     'The proposal needs a "briefing" for the owner: what it covers, what it leaves out, and what to decide.',
   ].join('\n') : [
-    `If this item is too large for one piece of work, you may submit "split" instead: a "reason", two to ten "items" that replace it in the plan, and a "briefing" for the owner, who approves the split or sends it back. ${fields} Participants who can take roles: ${people}.`,
+    `If this item is too large for one piece of work, you may submit "split" instead: a "reason", two to ten "items" that replace it in the plan, and a "briefing" for the owner${reviewed ? '. The split is written and reviewed as a change of the plan' : ', who approves the split or sends it back'}. ${ITEM_FIELDS} Participants who can take roles: ${roles}.`,
   ].join('\n');
 }
 

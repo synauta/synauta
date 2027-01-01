@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {execFileSync} from 'node:child_process';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -576,16 +577,16 @@ it('answers both cached Council tools exactly without consuming a grant or queue
   } finally { await client.close(); await tools.close(); }
 });
 
-it.each(['yes','no'])('simulates a rules-allowed review push without a standing grant and respects the program answer %s', async optionId => {
+it.each(['yes','no'])('simulates a rules-allowed review push and respects the program answer %s', async optionId => {
   await executor.close();
   executor = new AcpExecutor({...config,approvals:'synauta'},deny);
   await executor.start();
   const w = work('fixture:push');
   w.context.rules = 'Room rule: push work/example only. Never push next.';
-  w.features = ['action-approvals','dispatch','standing-grants','step-approvals','room-rules'];
+  w.features = ['action-approvals','dispatch','step-approvals','room-rules'];
   w.task = {id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,
     work:{itemId:randomUUID(),turnId:randomUUID(),title:'Review push',playbook:'make_and_review',stage:'make',role:'maker',round:1,
-      allowedResults:['ready_for_review','blocked','question'],brief:'Push the review branch.',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:'',standingGrants:[]}};
+      allowedResults:['ready_for_review','blocked','question'],brief:'Push the review branch.',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
   const asks:string[] = [], results:string[] = [];
   await executor.execute(w,AbortSignal.timeout(20000),async()=>{},noFiles,async()=>{},async()=>false,
     async question=>{asks.push(question.title);return {status:'selected',optionId};},
@@ -659,4 +660,91 @@ it('removes private sign-in values before sending an approval to the owner', asy
     async question=>{sent.push(question);return {status:'selected',optionId:'yes'};});
   expect(JSON.stringify(sent)).not.toMatch(/private-marker|ZXCV-5678/);
   expect(sent).toContainEqual(expect.objectContaining({title:expect.stringContaining('submit_turn_result'), detail:expect.stringContaining('Example')}));
+});
+
+async function boundWork(source:string,message:string,kind:'codex'|'hermes'|'claude'='codex'){
+  const binding=randomUUID();
+  config.agents[0]!.setup={kind,name:'Example',memory:'shared'};
+  config.agents[0]!.repositoryBindings=[{id:binding,name:'Example',cwd:source}];
+  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  expect(executor.reports()[0]?.stepPermissions).toContain('item copy');
+  const w=work(message);
+  w.repositoryBindingId=binding;
+  w.features=['task-handoff','dispatch','step-approvals','step-rules'];
+  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review'],brief:'Check the copy',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  return w;
+}
+it.each(['plain','subfolder'])('asks in the original %s directory when no copy is available',async type=>{
+  await executor.close();
+  if(type==='subfolder')execFileSync('git',['init','-q'],{cwd:root});
+  const source=join(root,'source');
+  await mkdir(source);
+  const w=await boundWork(source,'fixture:permission');
+  const proofs:unknown[]=[];
+  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    proofs.push(q.facts?.proof);
+    return {status:'selected',optionId:'no'};
+  });
+  expect(proofs).toEqual([undefined]);
+  expect(result.text).toBe('Not approved');
+  expect((await events()).find(e=>e.type==='session')?.cwd).toBe(source);
+});
+it('shows a Codex change and keeps a Hermes warning out of the agent’s words without an item copy',async()=>{
+  await executor.close();
+  const source=join(root,'source');
+  await mkdir(source);
+  const hermes={toolCall:{title:'flagged as dangerous: pnpm test',kind:'execute',content:[{type:'content',content:{type:'text',text:'flagged as dangerous\n$ pnpm test'}}],
+    rawInput:{command:'pnpm test',description:'flagged as dangerous'}},options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]};
+  for(const [kind,message] of [['codex','fixture:bound-codex'],['hermes','fixture:asks '+JSON.stringify([hermes])]] as const){
+    const w=await boundWork(source,message,kind), asked:{detail:string;facts?:{proof?:unknown}}[]=[];
+    await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{asked.push(q);return {status:'selected',optionId:'no'};});
+    await executor.close();
+    expect(asked[0]!.facts?.proof).toBeUndefined();
+    if(kind==='codex') expect(asked[0]!.detail).toContain('-before\n+++ ');
+    else expect(asked[0]!.facts).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
+  }
+});
+it('asks the owner for one step at a time when a program asks for several at once',async()=>{
+  await executor.close();
+  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  let open=0;const asked:string[]=[];
+  const result=await executor.execute({...work('fixture:two-steps'),features:['step-approvals' as const]},new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    expect(++open).toBe(1);asked.push(q.title);
+    await new Promise(resolve=>setTimeout(resolve,50));open--;
+    return {status:'selected',optionId:asked.length===2?'no':'yes'};
+  });
+  expect(asked).toEqual(['first','second']);
+  expect(result.text).toBe('yes,no');
+});
+it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate launch and session copy',async kind=>{
+  await executor.close();
+  const source=join(root,'source');
+  await mkdir(source);
+  await writeFile(join(source,'note.txt'),'before');
+  await writeFile(join(source,'package.json'),'{"scripts":{"test":"node --version"}}');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:source});
+  git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
+  const w=await boundWork(source,'fixture:bound-'+kind,kind);
+  const binding=w.repositoryBindingId;
+  const rules:string[]=[], details:string[]=[];
+  await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    details.push(q.detail);
+    const cwd=String((await events()).find(e=>e.type==='session')!.cwd);
+    expect(cwd).not.toBe(source);
+    expect(q.facts?.proof?.binding).toBe(binding);
+    expect(await q.recheck!()).toBe(true);
+    rules.push(q.facts!.proof!.rule);
+    return {status:'selected',optionId:'once'};
+  });
+  const result=(await events()).find(e=>e.type==='effects')!;
+  if(kind==='codex')expect(result.passed).toBe(true);
+  expect(rules).toEqual(kind==='codex'?['file','command']:['file']);
+  // Codex sends the diff only with the tool call before its request; the owner still sees the change.
+  expect(details[0]).toContain('--- ');
+  expect(details[0]).toContain('-before\n+++ ');
+  expect(details[0]).toContain('+edited');
+  expect(await readFile(join(String(result.cwd),'note.txt'),'utf8')).toBe('edited');
+  expect(await readFile(join(source,'note.txt'),'utf8')).toBe('before');
 });

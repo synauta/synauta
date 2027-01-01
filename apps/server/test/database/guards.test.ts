@@ -3,6 +3,7 @@
 // allowance across its items that the owner can extend; the owner records how each agent is paid for, cost
 // is shown per item and plan with estimates for metered agents, and cost limits count metered agents only,
 // only when the owner sets one. The work here is not software: planning a neighbourhood food drive.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -269,7 +270,7 @@ it('does not hold agents that are not metered for a cost limit, even one of $0',
   const {room, a, b, maker, reviewer} = await workRoom();
   await store.updateModel(a.id, {billing: 'subscription'});
   await store.updateModel(b.id, {billing: 'own_hardware'});
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 0}, items: [spec(maker.id, reviewer.id, 'Draft the flyer', {costUsd: 0})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Food drive', limits: {costUsd: 0}, items: [spec(maker.id, reviewer.id, 'Draft the flyer', {costUsd: 0})]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const make = (await claim(a.executionTarget))!;
   expect(make.task?.work).toMatchObject({role: 'maker'});
@@ -280,7 +281,7 @@ it('does not hold agents that are not metered for a cost limit, even one of $0',
 
 it('pauses a plan whose time allowance is used up, holds its next turn, and continues when the owner extends it', async () => {
   const {room, a, b, maker, reviewer} = await workRoom();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {seconds: 600}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Food drive', limits: {seconds: 600}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes')]});
   expect(plan.limits).toEqual({seconds: 600, costUsd: null});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const make = (await claim(a.executionTarget))!;
@@ -311,7 +312,7 @@ it('applies a plan cost limit to metered agents only, and starts no new item onc
   const {room, a, b, maker, reviewer} = await workRoom();
   await store.updateModel(a.id, {billing: 'metered'});
   await store.updateModel(b.id, {billing: 'subscription'});
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, ready, {costUsd: 0.4});
   // The subscription reviewer's $3 does not count.
@@ -343,7 +344,7 @@ it('holds a queued metered turn once the plan\'s cost limit is used up, and runs
   await store.updateModel(a.id, {billing: 'metered'});
   await store.updateModel(b.id, {billing: 'subscription'});
   // The second item allows one turn: a turn held before it started must not use it up.
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes', {turns: 1})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes', {turns: 1})]});
   await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {independent: true});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   // Both metered makers are queued; the first reports $1, the plan's whole cost limit.
@@ -370,7 +371,7 @@ it('holds a queued metered turn once the plan\'s cost limit is used up, and runs
 
 it('pauses the plan when a turn is cut off at the plan\'s deadline, and runs the turn again on Extend', async () => {
   const {room, a, b, maker, reviewer} = await workRoom();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {seconds: 60}, items: [spec(maker.id, reviewer.id, 'Draft the flyer')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Food drive', limits: {seconds: 60}, items: [spec(maker.id, reviewer.id, 'Draft the flyer')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const make = (await claim(a.executionTarget))!;
   expect(Date.parse(make.deadlineAt) - Date.now()).toBeLessThanOrEqual(60_000);
@@ -391,7 +392,7 @@ it('pauses the plan when a turn is cut off at the plan\'s deadline, and runs the
 
 it('gives a turn queued in a plan only the time its other items have not used or been given', async () => {
   const {room, a, b, maker, reviewer} = await workRoom();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {seconds: 600}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(reviewer.id, maker.id, 'Plan the routes')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Food drive', limits: {seconds: 600}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(reviewer.id, maker.id, 'Plan the routes')]});
   await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {independent: true});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const first = (await claim(a.executionTarget))!;

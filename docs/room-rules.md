@@ -59,6 +59,14 @@ with **No template**. New installations start with these choices:
     follow-ups (since 0.4.3)
 - **Blank**: no rules. Agents follow the room conversation and work items only.
 
+**Suggested authorization.** A template can also suggest a level and rows for
+[what a room may do by itself](work-items.md#what-a-room-may-do-by-itself). Select
+**Suggest an authorization level and rows** when you edit it. The suggestion grants
+nothing: when you create a room or switch its template, you see the rows and how they
+differ from Balanced, and they apply only if you select **Use this suggestion**.
+Importing a template or applying a newer version never changes a room's authorization. A
+template cannot name targets, commands or exceptions.
+
 These are the installation's starting templates. The database migration adds
 them once, including on an existing installation. Upgrades preserve edits and
 archives. Each room keeps its own rules until its owner changes them.
@@ -120,7 +128,8 @@ routes.
   `?archived=true` for archives. Each entry has `id`, `scope`, `version`,
   `name`, `description`, `rules`, `archived` and the version's `createdAt`.
 - `POST /v1/templates` takes `scope` (`mine` or `site`), `name` (1–120
-  characters), `description` (up to 500) and `rules` (up to 8,000). To save
+  characters), `description` (up to 500), `rules` (up to 8,000) and optionally
+  `suggestedAuthorization` (`level`, `rows`). To save
   a room's rules as a template, send its text here.
 - `GET /v1/templates/{id}` returns the latest version. Append `/versions`
   to read all versions, newest first. PATCH the template with its current
@@ -128,7 +137,8 @@ routes.
   `version` to `/archive` to retire it, or `scope` and `name` to `/copy` to
   make an independent copy.
 - GET `/v1/templates/{id}/export` downloads JSON containing only `format`
-  (`synauta.room-template.v1`), `name`, `description` and `rules`. POST the
+  (`synauta.room-template.v1`), `name`, `description`, `rules` and
+  `suggestedAuthorization`, if any. POST the
   file as `application/json` to `/v1/templates/import` to create a new Mine
   template, or add `?scope=site` as operator. Extra fields and invalid data
   return 400. Requests above 65,536 bytes return 413. Review imported

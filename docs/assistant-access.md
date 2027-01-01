@@ -98,7 +98,7 @@ Three permissions are off until you turn them on.
 | --- | --- |
 | `create_rooms` | create a room or list choices for a new room |
 | `start_plans` | start or resume a plan or a work item, run an item again, create a single work item, answer a plan's lead, or select or change what runs in a plan that has started |
-| `accept_work` | accept work, a maker's plan, a planner's proposal, a split or a finished plan; or give a started plan milestones or a lead |
+| `accept_work` | accept work, a maker's plan, a planner's proposal, a split, a change of the plan or a finished plan; or give a started plan milestones or a lead |
 
 **Create rooms** lets the assistant use active site and personal templates and choose
 a repository. Select the agents and Contitext projects it may use. An empty list
@@ -116,9 +116,10 @@ links to **Account → Access**, where you can change it. The answer does not te
 whether an agent or project it may not use exists. If it reports a refusal, decide there; it is
 told not to look for another way.
 
-A plan that asks at milestones, has a lead, or has a proposal waiting lets work be
-accepted without you. In such a plan the assistant needs both Start plans and Accept work to start
-it, to select or change what runs, or to run an item again.
+A plan lets work be accepted without you when its room accepts reviewed work by
+itself, it has a lead, or a proposal is waiting. In such a plan the assistant needs both
+Start plans and Accept work to start it, to select or change what runs, or to run
+an item again. A single work item in a room that accepts reviewed work needs both too.
 
 It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
 send one by number, or your own words. The answer is recorded as the assistant's. It
@@ -141,7 +142,7 @@ Whatever you turn on, an assistant cannot:
   refuse the step for you;
 - answer an agent's sign-in, or see its page, code or personal link. It sees that one waits;
 - manage tokens, connections or agents, supply its own rules, or change room settings or members after creation;
-- change standing approvals, delegation or which checks are required, or waive a
+- change what a room may do by itself, its exceptions or which checks are required, or waive a
   check;
 - raise a time or cost limit, also one of an item that is below the default. A limit
   that a change leaves out counts as its default;

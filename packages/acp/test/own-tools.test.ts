@@ -60,7 +60,7 @@ it('knows exactly the tools the room server offers', async () => {
   try { expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual([...ROOM_TOOLS].sort()); }
   finally { await client.close(); }
 });
-const allFeatures = WorkFeatures.parse(['action-approvals', 'governance-decisions', 'task-handoff', 'work-status', 'artifacts', 'standing-grants', 'dispatch']);
+const allFeatures = WorkFeatures.parse(['action-approvals', 'governance-decisions', 'task-handoff', 'work-status', 'artifacts', 'dispatch']);
 
 let root: string, executor: AcpExecutor | undefined;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'synauta-own-tools-')); });

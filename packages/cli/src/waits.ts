@@ -28,7 +28,7 @@ export const itemWaits = (item: Pick<WorkItem, 'state'>) => OWNER.has(item.state
 export function pendingWork(items: readonly WorkItem[], plans: readonly WorkPlan[]) {
   const own = (i: WorkItem) => i.playbook !== 'plan' && i.playbook !== 'lead';
   return {
-    waitingItems: items.filter(i => itemWaits(i) && (own(i) || i.pending || i.decision) && i.pending?.kind !== 'approval_pending' && i.pending?.kind !== 'with_lead'),
+    waitingItems: items.filter(i => itemWaits(i) && (own(i) || i.pending || i.decision) && i.pending?.kind !== 'approval_pending'),
     waitingPlans: plans.filter(p => {
       if (p.decision || p.state === 'paused' || p.waitingFor === 'acceptance') return true;
       if (p.waitingFor === 'blocked') return endedItems(p).length > 0;
@@ -63,8 +63,8 @@ function exit(look: Look, link: string, text: {do: string; leadsTo?: string | un
  */
 export const nextFor = (wait: Wait | undefined) => !wait ? [] : wait.read ? [wait.read] : wait.exits.flatMap(e => e.command ?? []).slice(0, 8);
 /** What an assistant needs to have items of a plan run; the same rule as the server's. */
-export const startNeeds = (plan: Pick<WorkPlan, 'autonomy' | 'leadId' | 'proposalReady'> | undefined): Permission[] =>
-  !plan || plan.autonomy === 'milestones' || plan.leadId || plan.proposalReady ? ['start_plans', 'accept_work'] : ['start_plans'];
+export const startNeeds = (plan: Pick<WorkPlan, 'acceptsReviewed' | 'proposalReady'> | undefined): Permission[] =>
+  !plan || plan.acceptsReviewed || plan.proposalReady ? ['start_plans', 'accept_work'] : ['start_plans'];
 
 const shortBriefing = (b: WorkItem['briefing']) => b ? {done: short(b.done, 600), problems: short(b.problems, 600), decision: short(b.decision, 600), next: short(b.next, 400)} : undefined;
 /** The code of a plan's item. An older server has none: then its number in the plan. */
@@ -72,7 +72,7 @@ export const itemCode = (i: WorkPlan['items'][number]) => i.code ?? `#${i.positi
 /** The step an item is at: "make 1". */
 export const step = (i: Pick<WorkItem, 'code' | 'planPosition' | 'stage' | 'round'>) => [!i.code && i.planPosition ? `#${i.planPosition}` : '', i.stage ? `${i.stage} ${i.round}` : ''].filter(Boolean).join(' · ');
 /** Gates where accepting does not accept the work itself, so blocking checks do not matter. */
-const NOT_THE_WORK = ['approve_plan', 'approve_split', 'review_proposal'];
+const NOT_THE_WORK = ['approve_plan', 'approve_split', 'review_proposal', 'confirm_goal', 'plan_change'];
 
 export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   const {run} = look, link = look.page.item(item.id, item.roomId), id = itemKey(item), at = ['--item', item.id, '--wait', id] as const;

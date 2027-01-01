@@ -72,17 +72,16 @@ needs a project and **Record milestones** on.
 ## The loop
 
 ```bash
-# A planner agent proposes the items for the goal in the file.
-synauta work plan --room "Clean-up day" --planner planner --goal goal.md --asks every-step
+# One agent plans the goal in the file, and another reviews the plan.
+synauta work plan --room "Clean-up day" --planner planner --goal goal.md
 synauta watch --plan PLAN
 
-# Review and change them.
+# Read the goal page and the items. Ask for a revision if something is missing.
 synauta work show --plan PLAN
 synauta plan item --plan PLAN --item 1
-synauta plan edit --plan PLAN --item 2 --brief brief.md --after 1
-synauta plan remove --plan PLAN --item 3
+synauta work plan --plan PLAN --text "Add a rain date."
 
-# Start, wait, and decide what comes up.
+# Confirm the goal and start, wait, and decide what comes up.
 synauta plan start --plan PLAN
 synauta watch --plan PLAN
 synauta plan answer --plan PLAN --text "Saturday"
@@ -90,23 +89,22 @@ synauta work accept --item ITEM
 synauta plan accept --plan PLAN
 ```
 
-`--asks` says how much the plan asks you. With `milestones`, the default, a
-reviewer's approval accepts an item, and you decide questions, problems and the
-finished plan. With `every-step` you accept every item. Change it later with
-`synauta plan edit --plan PLAN --asks every-step`.
+The room's table says what goes on without you; only you change it, in room
+settings. See [what a room may do by itself](work-items.md#what-a-room-may-do-by-itself).
 
 Use `work accept` only when the current decision lists it. The room, Inbox and
 command line offer work acceptance after a maker submits this item for review,
 even if a later turn is blocked. For review-only work the submission is a
 reviewer's verdict. A note, attachment or another item's result cannot qualify.
-The server checks again when you act. Approving an item plan, proposal or split
+The server checks again when you act. Approving an item plan, proposal, split or change of a plan
 is a separate decision. A missed permission still needs its own response.
 
 | Command | What it does |
 | --- | --- |
 | `plan item` | shows one item with its brief and criteria; `--full` never shortens it |
-| `plan add`, `plan edit`, `plan remove` | change items that have not started |
-| `plan start` | starts every item, or those in `--items 1,2`; this also accepts a waiting proposal |
+| `work plan` | makes a plan; `--reviewer` chooses its reviewer. With `--plan` and `--text`, asks for a revision or, once the goal is confirmed, for a change |
+| `plan add`, `plan edit`, `plan remove` | change items that have not started, once the goal is confirmed |
+| `plan start` | confirms the goal and starts every item; later, starts the items in `--items 1,2` |
 | `plan pause`, `plan resume` | hold the next items, and let them go on |
 | `plan stop` | ends the plan; items already running go on until you stop or accept them |
 | `plan answer` | answers what the plan asks: its lead, its planner or an item |

@@ -3,13 +3,14 @@
 // agent whose connector reports integrations. The agent integrates the reviewed commit into the target with its
 // own tools and reports a structured integration; the item completes only when that integration is valid and no
 // required check blocks. Synauta records what the agent reported and runs no Git.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
-import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { ON_REVIEW, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -196,9 +197,10 @@ it('creates one finish turn when the owner accepts twice at the same time', asyn
   expect(await finishTurns(id)).toEqual(['open']);
 });
 
-it('carries the target from a plan item to its work item, and a plan that accepts at milestones starts the finish', async () => {
+it('carries the target from a plan item to its work item, and a room that accepts reviewed work starts the finish', async () => {
   const s = await setup();
-  const plan = await store.work.plans.create(s.room.id, {title: 'Fair', items: [s.spec()]});
+  await store.updateRoom(s.room.id, {authorization: ON_REVIEW});
+  const plan = await legacyPlan(store.work.plans, s.room.id, {title: 'Fair', items: [s.spec()]});
   expect(plan.items[0]!.spec.finishTarget).toEqual(TARGET);
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
@@ -250,9 +252,9 @@ it('requires every required check on an integrated commit with a new tree', asyn
   await expect(submit(finish, merged())).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('missing: "CI / lint"')}});
   await expect(submit(finish, merged({}, [check('CI / test', 'passing', 10, C), check('smoke', 'passing', 10, C)]))).rejects.toMatchObject({code: 'finish_result_invalid'});
   expect((await item(created.id)).state).not.toBe('accepted');
-  // The same tree keeps the reviewed checks.
+  // A claim alone cannot carry checks over in a room that asks.
   await turn(finish, merged({sameTreeAsSource: true}, []));
-  expect(await item(created.id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+  expect(await item(created.id)).toMatchObject({state: 'waiting_for_you', pending: {kind:'blocked'}});
 });
 
 it('does not require a check the owner no longer requires', async () => {
