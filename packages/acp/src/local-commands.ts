@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The short fixed list of reading and local git commands that are ordinary work in an item's copy. Anything else asks.
 import {lstat, readdir, readFile, realpath} from 'node:fs/promises';
-import {join, relative, resolve, sep} from 'node:path';
-import {ordinaryPath, sensitive, type Copy} from './item-copy.js';
+import {join, relative, resolve} from 'node:path';
+import {ordinaryPath, protectedName, type Copy} from './item-copy.js';
 
 /** Runs git in a folder and returns what it prints. */
 export type Git = (root: string, ...args: string[]) => Promise<string>;
@@ -39,9 +39,8 @@ function parse(command: string): Word[][] | null {
   return parts.every(words => words.length) ? parts : null;
 }
 
-/** Whether a file met on the way, not named in the command, may hold sign-in data. Only program text and the usual .env.example may have such names. */
-const hidesData = (path: string) => !/\.([cm]?[jt]sx?|py|rs|go|sql|css)(\.license)?$|(^|\/)\.env\.example$/i.test(path)
-  && (path.split('/').some(part => sensitive(part.replace(/^\./, ''))) || /(login|auth(?!or)|session|key)[\w-]*(\.(json|ya?ml|toml|txt|ini))?$/i.test(path));
+/** Searches and git may also show program text, whatever its name. */
+const hidesData = (path: string) => !/\.([cm]?[jt]sx?|py|rs|go|sql|css)(\.license)?$/i.test(path) && protectedName(path);
 /** Whether the changed files that a git command takes up are all ordinary. Git says which they are, also for a folder or no path. */
 const ordinaryChanges = async (copy: Copy, git: Git, paths: string[], untracked: boolean) =>
   (await git(copy.root, '--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=' + (untracked ? 'all' : 'no'), '--', ...paths))
@@ -70,10 +69,10 @@ async function searchable(copy: Copy, folder: string, visits: Visits): Promise<b
   return true;
 }
 async function inside(copy: Copy, name: string, missing: boolean, visits?: Visits) {
-  const path = resolve(copy.root, name), parts = path === copy.root ? [] : relative(copy.root, path).split(sep);
+  const path = resolve(copy.root, name);
   if (name.split('/').includes('..')) return false;
   if (!(await lstat(path).catch(() => null))?.isDirectory()) return ordinaryPath(copy, path, missing);
-  return await realpath(path) === path && !parts.some(part => part.startsWith('.') || sensitive(part)) && (!visits || searchable(copy, path, visits));
+  return await realpath(path) === path && !protectedName(relative(copy.root, path) + '/') && (!visits || searchable(copy, path, visits));
 }
 
 /** Whether every part of a command is on the list and every path in it stays inside the copy. */

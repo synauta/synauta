@@ -59,8 +59,8 @@ it('checks single regular files, all parents and new files, never a display path
     for(const kind of ['read','edit'])expect((await file(path,kind)).proof,path).toBeUndefined();
   }
   for(const path of ['missing/child','../elsewhere','/workspace/other','.git/config','.git/hooks/pre-commit','.ssh/id_rsa','.env',
-    'secrets.json','credentials.json','private.pem','api.key','auth.json','settings.json','.claude/settings.json','.codex/config.toml',
-    '.hermes/config.yaml','session.json','passwords.txt','cookies.json','.npmrc','agent-config.json']){
+    'secrets.json','credentials.json','private.pem','api.key','auth.json','.claude/settings.json','.codex/config.toml',
+    '.hermes/config.yaml','session.json','passwords.txt','cookies.json','.npmrc']){
     expect((await file(path,'edit')).proof,path).toBeUndefined();
   }
   const path=join(copy.root,'ordinary.txt');
@@ -258,9 +258,27 @@ it('asks when a git command or a search would take up sign-in data that the comm
   await expectRule('local','rg synthetic','rg synthetic src');
   await expectRule(undefined,'grep -rn synthetic src',"rg -g '*.txt' synthetic src",'rg synthetic src/node_modules');
   await rm(at('src/node_modules'),{recursive:true});
-  for(const path of ['src/secrets/live.txt','src/auth.json','src/passwords.md','src/credentials.html']){await put(path);await expectRule(undefined,'rg synthetic','grep -r synthetic src','git add src');git('add','-f',path);await expectRule(undefined,'git diff --cached');git('rm','-fq','--cached',path);await rm(at(path));}
-  for(const path of ['src/password-field.tsx','src/guide.md']){await put(path);await expectRule('local','rg synthetic','grep -r synthetic src','git add src');}
+  await put('src/password-field.tsx');
+  await expectRule('local','rg synthetic','grep -r synthetic src','git add src');
   await put('.env.local');
   await expectRule('local','rg synthetic');await expectRule(undefined,'grep -r synthetic .',"rg -g '.env*' synthetic");
   await put('.gitignore','!.env.local\n');await expectRule(undefined,'rg synthetic');
+});
+it('gives the same file the same answer for a direct read, a folder search and git',async()=>{
+  const copy=await checkout(randomUUID()),git=(...args:string[])=>execFileSync('git',args,{cwd:copy.root});
+  const names={
+    asks:['sign-in.txt','passwords.md','secrets/live.txt','.env.example','auth.json','login.yaml','session.txt','key.toml','mcp.json','src/claude.json','opencode.json','.claude/settings.json','.codex/config.toml'],
+    file:['config.json','src/settings.json','tsconfig.json','profile.yaml','agent-config.json','guide.md','auth/note.txt','session.ts'],
+  };
+  for(const [answer,paths] of Object.entries(names))for(const path of paths){
+    const at=join(copy.root,path),rule=async(command:string)=>(await inspectStep(claudeBash(command),copy,'claude',undefined,runGit)).proof?.rule??'asks';
+    const expected=answer==='asks'?'asks':'local';
+    await mkdir(dirname(at),{recursive:true});await writeFile(at,'synthetic');
+    for(const [kind,tool] of [['read','Read'],['edit','Write']] as const)
+      expect((await inspectStep(request(kind,{file_path:at},tool),copy,'claude')).proof?.rule??'asks',`${tool} ${path}`).toBe(answer);
+    for(const command of ['cat '+path,'grep -r synthetic .',"rg -g '*' synthetic",'git add '+path,'git add -A'])expect(await rule(command),`${command}: ${path}`).toBe(expected);
+    git('add','-f',path);
+    for(const command of ['git diff --cached','git diff HEAD','git commit -m Update'])expect(await rule(command),`${command}: ${path}`).toBe(expected);
+    git('rm','-fq','--cached',path);await rm(at);
+  }
 });
