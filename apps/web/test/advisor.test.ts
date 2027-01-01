@@ -147,9 +147,14 @@ it('puts the risk of a push or an install and the help below the buttons in Chin
   const zh = permissionText('zh-CN');
   for (const kind of ['push', 'install'] as const) expect(renderToStaticMarkup(createElement(StepApprovalCard, {item: {roomId: 'room', id: 'step', agentName: 'Maker', title: 'Step', detail: '', status: 'pending',
     expiresAt: new Date(Date.now()+60000).toISOString(), allow: [], options: [], language: 'zh-CN', facts: {kind, target: null, reversible: null, agentReason: null}} as unknown as StepApproval, done: () => {}}))).toContain(zh.card.risks[kind]);
-  const busy = {...view, free: 'p', source: 'p', sourceReason: null, sourceBusy: 'busy', candidates: [{participantId: 'p', reason: null}, {participantId: 'r', reason: 'offline', busy: 'busy'}]};
-  const help = [controls, explain].map(render => render(busy, {...thread, pending: true, participantId: 'r'}, zh.frame.advisor)).join('') + renderToStaticMarkup(createElement(Discussion, {names, thread: {...thread,
-    pending: true, events: [...thread.events, {at, type: 'explanation', participantId: 'p', text: ''}, {at, type: 'withdrawn', participantId: null, text: ''}]}, words: zh.frame.advisor}));
-  const left = help.replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/g, ' ').replace(/Planner|Reviewer|Which hall\?|I recommend Hall A\.|Card override|Agent disconnected|Choose a venue|offline|busy/g, ' ');
+  // The server's own messages: the requester may not advise on its own proposal, a busy and an offline agent, and the history it writes.
+  const busy = {...view, source: 'p', sourceReason: null, sourceBusy: 'Busy with another question', candidates: [{participantId: 'p', reason: 'An agent cannot advise on its own proposal'},
+    {participantId: 'r', reason: null, busy: 'Busy with work; the question waits until it is free'}, {participantId: 'q', reason: 'Agent offline'}]};
+  const events = [thread.events[0]!, thread.events[1]!, {at, type: 'selection' as const, participantId: 'r', text: 'Card override'}, {at, type: 'failure' as const, participantId: 'r', text: 'Advisor disconnected'},
+    {at, type: 'explanation' as const, participantId: 'p', text: ''}, {at, type: 'withdrawn' as const, participantId: null, text: 'Question withdrawn'}];
+  const help = [controls(busy, undefined, zh.frame.advisor), explain(busy, undefined, zh.frame.advisor), controls({...busy, reason: 'Choose an advisor'}, undefined, zh.frame.advisor),
+    explain({...busy, sourceReason: 'No agent asked here'}, undefined, zh.frame.advisor), renderToStaticMarkup(createElement(Discussion, {names, thread: {...thread, pending: true, events}, words: zh.frame.advisor}))].join('');
+  expect(help).toContain('代理不能评议自己的提议');
+  const left = help.replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/g, ' ').replace(/Planner|Reviewer|Which hall\?|I recommend Hall A\.|Choose a venue/g, ' ');
   expect(left.match(/[A-Za-z]{2,}/g)).toBeNull();
 });
