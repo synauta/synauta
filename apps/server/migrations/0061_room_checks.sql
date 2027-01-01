@@ -1,1 +1,0 @@
-ALTER TABLE "rooms" ADD COLUMN "checks_not_required" jsonb DEFAULT '[]'::jsonb NOT NULL;

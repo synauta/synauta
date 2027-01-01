@@ -1,1 +1,0 @@
-ALTER TABLE "participant_templates" ADD COLUMN "reply_check" jsonb;

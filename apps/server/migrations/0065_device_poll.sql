@@ -1,1 +1,0 @@
-ALTER TABLE "device_requests" ADD COLUMN "last_polled_at" timestamp with time zone;

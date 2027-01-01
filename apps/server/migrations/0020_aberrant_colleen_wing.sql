@@ -1,1 +1,0 @@
-ALTER TABLE "runners" ADD COLUMN "accepting_work" boolean DEFAULT true NOT NULL;

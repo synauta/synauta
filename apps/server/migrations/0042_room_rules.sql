@@ -1,1 +1,0 @@
-ALTER TABLE "rooms" ADD COLUMN "rules" text DEFAULT '' NOT NULL;

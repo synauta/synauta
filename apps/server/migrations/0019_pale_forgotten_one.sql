@@ -1,1 +1,0 @@
-ALTER TABLE "task_attempts" ADD COLUMN "due_at" timestamp with time zone;

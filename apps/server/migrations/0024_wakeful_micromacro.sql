@@ -1,1 +1,0 @@
-ALTER TABLE "governance_decisions" ADD COLUMN "classification_input" jsonb DEFAULT '{}'::jsonb NOT NULL;

@@ -1,1 +1,0 @@
-ALTER TABLE "work_turns" ADD COLUMN "carry" text DEFAULT '' NOT NULL;
