@@ -519,7 +519,7 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
       agents.forEach(describeAgent);
       console.info('Agents using the same program on this computer share its account and usage limits. Synauta stores only its own connection credential. Rename agents later in Synauta.');
       const approvals = options.approvals ?? prior?.approvals ?? 'synauta';
-      if (approvals === 'synauta') for (const message of Object.values(STEP_SUPPORT)) console.info(message);
+      if (approvals === 'synauta') for (const message of [...Object.values(STEP_SUPPORT), 'Synauta recognises possible sign-in data by file and folder names, not by content.']) console.info(message);
       console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
       directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,prior && existing?.agent ? {agent:existing.agent,directory:dirname(existing.file)} : null);
     }
