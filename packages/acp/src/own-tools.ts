@@ -20,7 +20,7 @@ const record = (value: unknown) => value !== null && typeof value === 'object' &
  * The full tool name as the program itself states it. Each shape counts only for the program that writes it:
  * elsewhere the same fields could be input that the model wrote. Titles are display text and never count.
  */
-function calledTool(kind: string | undefined, call: RequestPermissionRequest['toolCall']) {
+function calledTool(kind: string | undefined, {toolCall: call, _meta}: RequestPermissionRequest, start?: string) {
   if (kind === 'grok') {
     const input = record(call.rawInput);
     return input.variant === 'MCPTool' ? {name: input.tool_name, prefix: `${ROOM_SERVER}__`} : null;
@@ -31,6 +31,8 @@ function calledTool(kind: string | undefined, call: RequestPermissionRequest['to
     const said = record(record(call._meta).claudeCode), server = record(said.mcpServer);
     return server.name === ROOM_SERVER && server.source === 'dynamic' ? {name: said.toolName, prefix: `mcp__${ROOM_SERVER}__`} : null;
   }
+  // Codex names the server and tool only when it reports the call, before it asks with the same id (`codexStart`).
+  if (kind === 'codex' && _meta?.is_mcp_tool_approval === true) return {name: start, prefix: `${ROOM_SERVER}__`};
   return null;
 }
 
@@ -38,8 +40,8 @@ function calledTool(kind: string | undefined, call: RequestPermissionRequest['to
  * Allows one call of Synauta's own room tool, or returns null to ask as usual. Grok Build names only the server,
  * so there a server that the computer's owner configured under this same name cannot be told apart.
  */
-export function allowOwnTool(agent: AgentConfig, params: RequestPermissionRequest): RequestPermissionResponse | null {
-  const tool = calledTool(agent.setup?.kind, params.toolCall);
+export function allowOwnTool(agent: AgentConfig, params: RequestPermissionRequest, start?: string): RequestPermissionResponse | null {
+  const tool = calledTool(agent.setup?.kind ?? agent.harness?.kind, params, start);
   if (!tool || !ROOM_TOOLS.some(name => tool.name === tool.prefix + name)) return null;
   const matches = params.options.filter(option => option.kind === 'allow_once');
   const once = matches.length === 1 && new Set(params.options.map(o=>o.optionId)).size===params.options.length && matches[0];
@@ -47,11 +49,11 @@ export function allowOwnTool(agent: AgentConfig, params: RequestPermissionReques
 }
 
 export const STEP_SUPPORT = {
-  claude: 'Claude Code can allow Read, Edit and Write in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other Bash commands ask because the folder can change.',
-  codex: 'Codex can allow single-file edits with a matching diff and exact repository commands in the item copy. Extra permissions and network requests ask.',
-  hermes: 'Hermes can allow write_file and single-file replacements in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other commands ask because the working folder is missing.',
-  grok: 'Grok Build asks. No verified file or command request format.',
-  custom: 'Custom programs ask. Their request format is unknown.',
+  claude: 'Claude Code asks before each command, file read and file change in a work item. Synauta can allow Read, Edit and Write in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other commands ask you, also ones that only read.',
+  codex: 'Codex asks before it changes a file, and before a command that writes files or uses the network. Synauta can allow single-file edits with a matching diff and exact repository commands in the item copy. Codex does not ask before it reads: it can read any file your account can read, also outside the item copy and files with sign-in data.',
+  hermes: 'Hermes asks before it changes a file. Synauta can allow write_file and single-file replacements in the item copy. Hermes does not ask before it reads files or runs most commands, also outside the item copy. Only you can change that, in the settings of its profile: with "terminal: ask" under approvals.tools it asks before every command, and Synauta can allow a repository command sent as "cd COPY && COMMAND". Its own file reading still does not ask.',
+  grok: 'Grok Build decides itself which steps ask. Each step that it asks about goes to you, because Synauta knows no verified file or command request format.',
+  custom: 'Synauta cannot tell which steps a custom program asks about. Each step that it asks about goes to you, because its request format is unknown.',
 };
 export const program = (agent:AgentConfig) => agent.setup?.kind ?? agent.harness?.kind ??
   (basename(agent.command)==='hermes' ? 'hermes' : 'custom');
@@ -77,6 +79,7 @@ const plain = (value: string, limit: number) => value && value.length <= limit &
 // Codex labels deletions as edits and can strip shell wrappers in the later permission request.
 export function codexStart(call:RequestPermissionRequest['toolCall'], cwd:string) {
   const input=record(call.rawInput), diffs=call.content ?? [], first=diffs[0];
+  if (call._meta?.is_mcp_tool_call===true) return `${text(input.server)}__${text(input.tool)}`;
   if (call.kind==='execute' && input.cwd===cwd) return ProjectCommand.safeParse(input.command).data ?? '';
   if (call.kind!=='edit') return '';
   if (diffs.some(d=>d.type==='diff' && d._meta?.kind==='delete')) return 'delete';
@@ -107,10 +110,14 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy,
   const proof = {binding:copy.binding,item:copy.item}, claude = record(call._meta?.claudeCode);
   const tool = call.name ?? claude.toolName;
   // Claude Code and Hermes send no folder, and their shells keep a changed one. So a repository command counts only
-  // in the exact form "cd COPY && COMMAND", in the request shape that the program itself sends.
-  const folder = `cd ${copy.root} && `, allowed = command.startsWith(folder) ? command.slice(folder.length) : '';
+  // in the exact form "cd COPY && COMMAND", in the request shape that the program itself sends. Claude Code leaves
+  // the "cd" out of its request when its shell is already in that folder: then the command first reported has it (`start`).
+  // Hermes names the tool and its whole input when its own approvals.tools rule asks; another argument, such as a folder, asks.
+  const folder = `cd ${copy.root} && `, ruled = source==='hermes' && text(input.description).startsWith('approvals.tools rule ');
+  const written = source==='claude' && start===folder+command ? start : ruled ? /^terminal \{"command": "([^"\\]*)"\}$/.exec(command)?.[1] ?? '' : command;
+  const allowed = written.startsWith(folder) ? written.slice(folder.length) : '';
   if ((source==='claude' && tool==='Bash' && !claude.mcpServer || source==='hermes') && call.kind==='execute' &&
-      /^\/[\w./-]+$/.test(copy.root) && ProjectCommand.safeParse(allowed).success && start===undefined && !call.locations?.length &&
+      /^\/[\w./-]+$/.test(copy.root) && ProjectCommand.safeParse(allowed).success && (start===undefined || source==='claude' && start===written) && !call.locations?.length &&
       Object.keys(input).every(k=>k==='command'||k==='description') && (call.content ?? []).every(c=>c.type==='content'&&c.content.type==='text'))
     return {...facts,kind:'command',target:allowed,proof:{...proof,rule:'command'}};
   if (source==='codex' && call.kind==='execute' && input.cwd===copy.root && (start===undefined || start===command) && ProjectCommand.safeParse(command).success &&

@@ -17,7 +17,7 @@ type RowInfo = {label: string; levels: Record<AuthorizationLevel, AuthorizationV
 const row = (label: string, [careful, balanced, hands_off]: readonly [AuthorizationValue, AuthorizationValue, AuthorizationValue], enforced: Enforced, more: Pick<RowInfo, 'note' | 'automatic'> = {}): RowInfo =>
   ({label, levels: {careful, balanced, hands_off}, enforced, ...more});
 export const AUTHORIZATION_ROWS: Record<AuthorizationRow, RowInfo> = {
-  own_work: row('Work in one’s own branch or copy, and submit it for review', [A, A, A], 'told', {note: 'When an item plans first, Synauta starts the work on the maker’s plan by this row.'}),
+  own_work: row('Work in one’s own branch or copy, and submit it for review', [A, A, A], 'told', {note: 'When an item plans first, Synauta starts the work on the maker’s plan by this row. Synauta can check only the steps that an agent’s program asks about. Claude Code asks before each command, file read and file change. Codex does not ask before it reads files, also outside its copy. Hermes asks only before file changes and a few risky commands, unless its own settings make it ask more. For other programs Synauta does not know.'}),
   run: row('Retry, replace an agent, extend an item within the plan’s total', [A, A, A], 'synauta'),
   accept: row('Accept work that its reviewers approved', [M, A, A], 'synauta'),
   share: row('Add accepted work to a shared version that is not final, such as an integration branch or a shared draft', [M, A, A], 'told', {note: 'Synauta decides when it starts.'}),

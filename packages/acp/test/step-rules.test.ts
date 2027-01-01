@@ -198,3 +198,18 @@ it('keeps Hermes’s own warning out of the agent’s words, and names an unplac
   expect(await inspectStep(claudeBash('pnpm test'),copy,'claude')).toMatchObject({kind:'command',target:'pnpm test',agentReason:'Run the tests'});
   expect((await inspectStep(claudeBash('pnpm test'),copy,'claude')).proof).toBeUndefined();
 });
+it('accepts the command that Claude Code shortened in the copy, and the one that Hermes’s own rule asks about',async()=>{
+  const exact=`cd ${copy.root} && pnpm test`, proof={binding,item,rule:'command'};
+  // Claude Code leaves out a "cd" to the folder its shell is in, and first reports the command as written.
+  expect(await inspectStep(claudeBash('pnpm test'),copy,'claude',exact)).toMatchObject({target:'pnpm test',proof});
+  expect(await inspectStep(claudeBash(exact),copy,'claude',exact)).toMatchObject({target:'pnpm test',proof});
+  for(const [asked,written] of [['pnpm test','pnpm test'],['pnpm test',`cd ${temp} && pnpm test`],['pnpm build',exact],['pnpm test && cat extra.txt',exact+' && cat extra.txt'],[exact,'pnpm test']] as const)
+    expect((await inspectStep(claudeBash(asked),copy,'claude',written)).proof,asked+' '+written).toBeUndefined();
+  const ruled=(input:object,description='approvals.tools rule "terminal" asks before this call')=>{
+    const q=hermesShell('terminal '+JSON.stringify(input).replace(/":"/g,'": "').replace(/","/g,'", "'));
+    return {...q,toolCall:{...q.toolCall,rawInput:{...q.toolCall.rawInput as object,description}}} as RequestPermissionRequest;
+  };
+  expect(await inspectStep(ruled({command:exact}),copy,'hermes')).toMatchObject({target:'pnpm test',proof});
+  for(const q of [ruled({command:'pnpm test'}),ruled({command:exact+' && cat extra.txt'}),ruled({command:exact,workdir:outside}),ruled({command:exact},'flagged as dangerous')])
+    expect((await inspectStep(q,copy,'hermes')).proof).toBeUndefined();
+});

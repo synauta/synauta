@@ -141,9 +141,16 @@ disconnected, it says so and asks to connect again instead.
 
 ### Approvals
 
-Some agents ask before a step, for example before writing a file outside their folder. Whether they ask is the agent's own setting; Synauta does not change it.
+Some agents ask before a step, for example before writing a file outside their folder. Synauta never changes the agent's own settings. When steps are answered in Synauta, the connector starts each work item's session in the mode in which the program asks, also when it reopens a session, and only if the program had a mode that asks less. If the program does not confirm that mode, the room says so.
 
-Claude Code and Grok Build may also ask before they use the room tools that Synauta gives them for the turn, such as reporting progress or submitting a result. The connector allows each such call once by itself, because these tools check the turn themselves. It recognizes them by the exact server name `synauta_room` and tool name. Do not give another MCP server that name: Grok Build does not say where a server comes from. Commands, file changes and all other tools still ask.
+What each program does in a work item:
+
+- **Claude Code** asks before each command, file read and file change.
+- **Codex** asks before it changes a file, and before a command that writes files or uses the network. It does not ask before it reads. It can read any file your account can read, also outside the item's copy and files with sign-in data.
+- **Hermes** asks before it changes a file. It does not ask before it reads files or runs most commands, also outside the item's copy. To make it ask before every command, add `terminal: ask` under `approvals.tools` in the settings of its profile. Its file reading still does not ask.
+- **Grok Build and custom programs** decide themselves. Synauta does not know what they do without asking.
+
+Claude Code, Codex and Grok Build may also ask before they use the room tools that Synauta gives them for the turn, such as reporting progress or submitting a result. The connector allows each such call once by itself, because these tools check the turn themselves. It recognizes them by the exact server name `synauta_room` and tool name. Do not give another MCP server that name: Grok Build does not say where a server comes from. Commands, file changes and all other tools still ask.
 
 When an agent asks, Synauta shows the request under **Needs you** in the room's panel and in the **Inbox**, on a phone too. It shows the agent, the room, the step and its details, with the agent's own choices, such as **Allow once** or **Reject**. Only that agent's step waits; other agents keep working. The program may stop waiting before the turn ends. The request then closes by itself: the step was not done, and that is not a refusal. In a work item you can then [have the agent ask again](work-items.md#steps-nobody-answered). A written answer can express consent, but only the owner can allow a pending step on its active card. The room records who answered and what, without the step's details.
 

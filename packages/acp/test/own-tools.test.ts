@@ -10,7 +10,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {afterEach, beforeEach, expect, it} from 'vitest';
 import {RoomLimits, RunnerInstance, WorkFeatures, connectorLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor} from '../dist/adapter.js';
-import {allowOwnTool, ROOM_TOOLS} from '../src/own-tools.js';
+import {allowOwnTool, codexStart, ROOM_TOOLS} from '../src/own-tools.js';
 
 const always = {optionId: 'always-allow', name: 'always allow', kind: 'allow_always' as const};
 const once = {optionId: 'allow-once', name: 'allow once', kind: 'allow_once' as const};
@@ -49,6 +49,13 @@ it('asks for everything else', () => {
     ['codex', grok(name)], ['hermes', grok(name)], ['custom', claude(full)], [undefined, grok(name)],
   ];
   for (const [kind, call] of cases) expect(decide(kind, call), JSON.stringify([kind, call])).toBeNull();
+});
+it('allows the room tools that Codex reported before it asks, by their own call', () => {
+  const ask = (start: string | undefined, _meta: object = {is_mcp_tool_approval: true}) => allowOwnTool({setup: {kind: 'codex'}} as never, {sessionId: 's', toolCall: {toolCallId: 'a', kind: 'execute'}, options, _meta} as never, start);
+  const call = (server: string, tool: string, _meta: object = {is_mcp_tool_call: true}) => codexStart({toolCallId: 'a', kind: 'execute', rawInput: {server, tool, arguments: {}}, _meta} as never, '/workspace');
+  for (const tool of ROOM_TOOLS) expect(ask(call('synauta_room', tool))).toEqual(allowed);
+  for (const start of [undefined, call('other', 'submit_turn_result'), call('synauta_room', 'other'), call('synauta_room', 'submit_turn_result', {})]) expect(ask(start)).toBeNull();
+  expect(ask(call('synauta_room', 'submit_turn_result'), {})).toBeNull();
 });
 it('asks when the program offers no one-time allow', () => {
   expect(decide('grok', grok('synauta_room__report_work_status'), [always, reject])).toBeNull();
