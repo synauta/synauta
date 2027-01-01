@@ -28,7 +28,7 @@ it('is in Chinese in a room with a Chinese language, with the same rows and valu
   const zh = renderToStaticMarkup(createElement(AuthorizationField, {value: {level: 'balanced', rows: {spend: 'never'}}, change: () => {}, language: 'zh-CN'}));
   const en = renderToStaticMarkup(createElement(AuthorizationField, {value: {level: 'balanced', rows: {spend: 'never'}}, change: () => {}, language: 'de'}));
   expect(zh).toContain('这个房间可以自己做什么'); expect(zh).toContain('<option value="never" selected="">不允许</option>'); expect(zh).toContain('仅告知');
-  expect(zh.replace(/<[^>]*>/g, ' ').replace(/Synauta/g, '')).not.toMatch(/[A-Za-z]{2,}/);
+  expect(zh.replace(/<[^>]*>/g, ' ').replace(/Synauta|Claude Code|Codex|Hermes/g, '')).not.toMatch(/[A-Za-z]{2,}/);
   expect(en).toContain(AUTHORIZATION_ROWS.spend.label);
   const values = (html: string) => [...html.matchAll(/value="([a-z_]+)"/g)].map(m => m[1]);
   expect(values(zh)).toEqual(values(en));

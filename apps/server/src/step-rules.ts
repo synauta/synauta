@@ -9,7 +9,7 @@ type Row = Record<string,unknown>;
 export function programOptions(options: unknown) {
   return (options as StepApprovalOptionInput[]).map(({optionId,name,kind})=>({optionId,name,kind}));
 }
-const names = {file:'a file in the item’s copy',command:'the owner’s exact repository command'};
+const names = {file:'a file in the item’s copy',command:'the owner’s exact repository command',local:'a reading or local git command in the item’s copy'};
 export function fingerprint(input: StepApprovalRequestInput, runId: string) {
   return createHash('sha256').update(JSON.stringify([runId,input.fencingToken,input.requestKey,input.facts,input.title,input.detail,input.options,input.requestedAt])).digest('hex');
 }
@@ -37,7 +37,7 @@ export async function byRule(c: PoolClient, room: Row, run: Row, input: StepAppr
     const target = commandTarget(proof.binding,facts.target);
     if (!(await c.query(`SELECT 1 FROM authorization_exceptions WHERE room_id=$1 AND row='own_work' AND target=$2
         AND version IS NULL AND (work_item_id IS NULL OR work_item_id=$3) AND withdrawn_at IS NULL`,[room.id,target,proof.item])).rowCount) return;
-  } else if (!['read','edit'].includes(facts.kind)) return;
+  } else if (!(proof.rule==='local' ? ['command'] : ['read','edit']).includes(facts.kind)) return;
   const active = await c.query(`SELECT 1 FROM runs q JOIN execution_allocations x ON x.run_id=q.id
     JOIN task_attempts a ON a.chain_id=q.chain_id JOIN work_turns w ON w.task_id=a.task_id
     JOIN work_items i ON i.id=w.work_item_id WHERE q.id=$1 AND i.id=$2 AND x.repository_binding_id=$3

@@ -5,6 +5,7 @@ import {basename,relative} from 'node:path';
 import type {RequestPermissionRequest, RequestPermissionResponse} from '@agentclientprotocol/sdk';
 import {ProjectCommand, type StepFacts} from '@synauta/contracts';
 import {current, ordinaryPath, type Copy} from './item-copy.js';
+import {localCommand, type Git} from './local-commands.js';
 
 import type { AgentConfig } from './config.js';
 
@@ -47,11 +48,11 @@ export function allowOwnTool(agent: AgentConfig, params: RequestPermissionReques
 }
 
 export const STEP_SUPPORT = {
-  claude: 'Claude Code can allow Read, Edit and Write in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other Bash commands ask because the folder can change.',
-  codex: 'Codex can allow single-file edits with a matching diff and exact repository commands in the item copy. Extra permissions and network requests ask.',
-  hermes: 'Hermes can allow write_file and single-file replacements in the item copy, and an allowed repository command sent as "cd COPY && COMMAND". Other commands ask because the working folder is missing.',
-  grok: 'Grok Build asks. No verified file or command request format.',
-  custom: 'Custom programs ask. Their request format is unknown.',
+  claude: 'Claude Code asks before each command, file read and file change in a work item. Synauta can allow Read, Edit and Write in the item copy, an allowed repository command, and a short list of reading and local git commands (such as ls, grep, git status, git add and git commit) whose every path stays in the item copy. Other commands ask you.',
+  codex: 'Codex works in its own sandbox and does not ask you about steps in it: it changes files in the item copy, runs commands there, and can read any file your account can read, also outside the item copy and files with sign-in data. In its usual mode its own automatic review, not you, decides about steps outside the sandbox. Synauta checks only what Codex asks it: it can allow single-file edits with a matching diff and exact repository commands in the item copy.',
+  hermes: 'Hermes asks before it changes a file. Synauta can allow write_file and single-file replacements in the item copy. Hermes does not ask before it reads files or runs most commands, also outside the item copy. Only you can change that, in the settings of its profile: with "terminal: ask" under approvals.tools it asks before every command, and Synauta can allow a repository command, or one of the short list of reading and local git commands, sent as "cd COPY && COMMAND". Its own file reading still does not ask.',
+  grok: 'Grok Build decides itself which steps ask. Each step that it asks about goes to you, because Synauta knows no verified file or command request format.',
+  custom: 'Synauta cannot tell which steps a custom program asks about. Each step that it asks about goes to you, because its request format is unknown.',
 };
 export const program = (agent:AgentConfig) => agent.setup?.kind ?? agent.harness?.kind ??
   (basename(agent.command)==='hermes' ? 'hermes' : 'custom');
@@ -86,7 +87,7 @@ export function codexStart(call:RequestPermissionRequest['toolCall'], cwd:string
 
 /** Recognize actions even on programs which cannot prove scope. Never authorize from
  * title, explanation, display truncation, model-provided cwd or rawInput flags. */
-export async function inspectStep(params: RequestPermissionRequest, copy?: Copy, source?: string, start?: string): Promise<StepFacts> {
+export async function inspectStep(params: RequestPermissionRequest, copy?: Copy, source?: string, start?: string, git?: Git): Promise<StepFacts> {
   const call = params.toolCall, input = record(call.rawInput);
   const command = text(input.command), args = record(input.arguments);
   const path = source==='codex' ? text(call.locations?.[0]?.path) : source==='hermes' ? text(args.path) : text(input.file_path) || text(input.path);
@@ -106,13 +107,19 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy,
       Object.keys(params._meta ?? {}).some(k=>k!=='permission_prompt')) return facts;
   const proof = {binding:copy.binding,item:copy.item}, claude = record(call._meta?.claudeCode);
   const tool = call.name ?? claude.toolName;
-  // Claude Code and Hermes send no folder, and their shells keep a changed one. So a repository command counts only
-  // in the exact form "cd COPY && COMMAND", in the request shape that the program itself sends.
-  const folder = `cd ${copy.root} && `, allowed = command.startsWith(folder) ? command.slice(folder.length) : '';
+  // Claude Code and Hermes send no folder. Hermes' shell keeps a changed one, so there a command counts only in the exact
+  // form "cd COPY && COMMAND". Claude Code starts each command in the copy (`askRules`) and leaves out a "cd" to it. A
+  // subagent of it (`start`) can have another folder.
+  // Hermes names the tool and its whole input when its own approvals.tools rule asks; another argument, such as a folder, asks.
+  const folder = `cd ${copy.root} && `, ruled = source==='hermes' && text(input.description).startsWith('approvals.tools rule ');
+  const written = ruled ? /^terminal \{"command": "([^"\\]*)"\}$/.exec(command)?.[1] ?? '' : command;
+  const allowed = written.startsWith(folder) ? written.slice(folder.length) : source==='claude' ? written : '';
   if ((source==='claude' && tool==='Bash' && !claude.mcpServer || source==='hermes') && call.kind==='execute' &&
-      /^\/[\w./-]+$/.test(copy.root) && ProjectCommand.safeParse(allowed).success && start===undefined && !call.locations?.length &&
-      Object.keys(input).every(k=>k==='command'||k==='description') && (call.content ?? []).every(c=>c.type==='content'&&c.content.type==='text'))
-    return {...facts,kind:'command',target:allowed,proof:{...proof,rule:'command'}};
+      /^\/[\w./-]+$/.test(copy.root) && start===undefined && !call.locations?.length &&
+      Object.keys(input).every(k=>k==='command'||k==='description'||source==='claude'&&k==='timeout') && (call.content ?? []).every(c=>c.type==='content'&&c.content.type==='text')) {
+    if (ProjectCommand.safeParse(allowed).success) return {...facts,kind:'command',target:allowed,proof:{...proof,rule:'command'}};
+    if (await localCommand(copy,allowed,git).catch(()=>false)) return {...facts,kind:'command',target:plain(allowed,300) ?? 'local command',proof:{...proof,rule:'local'}};
+  }
   if (source==='codex' && call.kind==='execute' && input.cwd===copy.root && (start===undefined || start===command) && ProjectCommand.safeParse(command).success &&
       !call.content?.length && !call.locations?.length && !call._meta && Object.keys(input).every(k=>k==='command'||k==='cwd'))
     return {...facts,kind:'command',target:command,proof:{...proof,rule:'command'}};
