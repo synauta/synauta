@@ -1,8 +1,14 @@
 # ADR-0020: Who decides in a room
 
-Status: Proposed, 2026-12-19. Needs the owner's approval. What it says about the lead is
-superseded by [ADR-0024](0024-reviewed-plans-lead-authorization.md), planned for v0.4.6;
-until then it describes the released behaviour.
+Status: Proposed, 2026-12-19. Needs the owner's approval. Partly superseded by
+[ADR-0024](0024-reviewed-plans-lead-authorization.md), implemented for v0.4.6. Replaced are:
+
+- the experimental, opt-in lead that adds items and settles items out of rounds. The new
+  lead does not change the plan, and is on by default with at least three agents;
+- the plan setting to ask at milestones. The room's authorization table decides this;
+- milestones that always stop a plan. Only one marked **Wait for me** does.
+
+Up to v0.4.5 the text below describes the released behaviour.
 
 ## Context
 

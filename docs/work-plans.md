@@ -1,10 +1,10 @@
 # Work plans
 
-A work plan holds a goal and the work items it needs. You add the items, or
-choose an agent as the plan's **planner** to propose them from the goal. You
-choose which items to run. Selected items run one after another, each starting
-when the one before is accepted, unless you mark items as independent or give
-them dependencies. The room's table says what goes on without you (see below). Each started item is an ordinary [work item](work-items.md),
+A work plan holds a goal and the work items it needs. One agent, the plan maker or
+**planner**, proposes them from your goal, another agent reviews the plan, and you
+confirm one goal page before the work starts. Items run one after another, each starting
+when the one before is accepted, unless they are independent or have
+dependencies. The room's table says what goes on without you (see below). Each started item is an ordinary [work item](work-items.md),
 with its own maker, reviewer, gates and limits.
 
 The work need not be software: a plan can organise an event, a report, a
@@ -24,14 +24,15 @@ A plan that needs you has its decision card in the room and in the **Inbox**.
 ## Create a plan
 
 In the room's panel, select **New plan**. Give it a title and
-the goal in your words, or paste or load a plan document. Then either:
+the goal in your words, or paste or load a plan document. Choose the **Plan maker** and a
+different **Plan reviewer**. Synauta suggests a reviewer with another model where it can.
+Both need a 0.4.6 connector. With only one such agent, or for a small task, start a
+single work item.
 
-- choose a **Planner**, and the planner proposes the items (see below); or
-- leave the planner empty and add the items yourself. Each item has the same
-  fields as a work item: title, brief, acceptance criteria, maker and reviewer,
-  plan first, finish instruction and limits.
-
-Nothing starts while you add, edit or remove items.
+Select **Find and compare options before I choose** while the goal is still open, for
+example to pick a place for a trip. When that plan is completed, its page asks for your
+choice, which becomes the next goal, or for another comparison. Your earlier goals and
+answers carry over.
 
 ## Planning
 
@@ -42,8 +43,7 @@ when a turn fails or a limit is reached.
 
 The planner reads the goal and any plan document, and returns a **proposal**:
 
-- a [briefing](briefings.md) for you first: what the proposal covers, what it
-  leaves out and what to decide;
+- a [briefing](briefings.md) and a goal page for you;
 - the items in order, each with a title, brief, acceptance criteria, a suggested
   maker and reviewer from the room's participants, whether a plan gate is
   advised, a finish instruction where one applies, which items it depends on,
@@ -55,25 +55,36 @@ be an agent of the room that can take work, the maker cannot also review, and
 dependencies must name items of the plan without a cycle. A proposal that fails
 these checks goes back to the planner within its turn, with the reason.
 
-Then you edit, select and start items as usual. While the proposal waits for
-you, the plan is in the **Inbox**.
+**The review.** The plan reviewer checks the items and the goal page, and answers each of
+these with its evidence. A gap sends the plan back to the planner.
 
-- **Ask for a revision**: write a note and the planner proposes again. Items you
-  added, edited, selected or started are kept; the planner's other proposed items
-  are replaced. A new item with the same key as an old one takes its place, in
-  the plan's order as well, so items that depended on the old one depend on the
-  new one and still come after it. An old item that a
-  kept or new item depends on, and that nothing replaces, stays.
-- **End planning** on the planning work item when you no longer need the
-  planner. You can still ask for a revision later; that starts a new planning
-  work item.
+- Which item covers each part of the goal?
+- How is each item known to be finished, and can that be tested?
+- Are the dependencies right, and what could run at the same time?
+- Which decisions must you make first?
+- Where is the plan most likely to be wrong, and how early would that show?
 
-A planner needs a 0.4.1 connector (`work-planning` feature). Synauta refuses a
-planner whose connector is older.
+### The goal page
+
+After the review, the plan waits for you in the room and the **Inbox**: **Confirm your
+goal**. One page shows what you will be able to use, and which item delivers it; what you
+can try on the way; what is left out; the decisions, sign-ins, authorizations and tests
+that need you; the commands the work is expected to run; the expected time and cost; and
+the plan's total budget. You can open the items but need not.
+
+- **Confirm and start** starts the reviewed items. It grants none of the authorizations
+  and allows none of the commands.
+- **Ask for a revision** sends your note to the planner. The new version is reviewed again.
+- **Stop plan** ends it.
+
+Beside an expected test or build command, **Allow in this room** allows that
+[command](work-items.md#permission-for-a-single-step). Before you confirm, you can change
+the plan's allowance but not its items.
 
 ## Select and start
 
-Tick the items to run and select **Start selected**. Every selected item whose
+Confirming the goal starts all items. Afterwards you can edit items that have not
+started, and add more: tick them and select **Start selected**. Every selected item whose
 turn has come starts now:
 
 - By default, items run **one at a time** in the plan's order: each waits until
@@ -108,7 +119,8 @@ Items marked **Can run independently** are worked on at the same time in one roo
 - Work that an independent item hands to another agent counts as that item.
 - Each agent is told to keep its work apart from the others: in a shared
   repository or folder, in its own clone or worktree and on its own branch.
-  Synauta does not create copies and does not check this.
+  Synauta does not check this. In a room with a repository and approvals in Synauta, a
+  0.4.6 connector starts Claude Code, Codex and Hermes in a private clone for each item.
 - If the room has a repository binding, its turns still wait for each other until
   you select **Each agent works in its own copy** for the binding, in the
   repository settings.
@@ -220,14 +232,13 @@ the split keeps waiting.
 ## What goes on without you
 
 The room's table decides ([what a room may do by itself](work-items.md#what-a-room-may-do-by-itself)).
-In a Balanced room, between milestones:
+In a Balanced room:
 
 - a reviewer's approval accepts the item and starts its finish when the finish
   names its exact target (a review item is accepted when every reviewer
   approves); the criteria stand as the reviewers reported them;
-- a finding the reviewer repeats goes back to the maker once, a failed turn runs
-  again once, and an item that used its allowance is extended within the plan's
-  total.
+- [rules](work-items.md#rules-before-you-are-asked) settle a busy reviewer, a failed
+  turn, a repeated finding and a used-up limit.
 
 When an item plans first, the work starts on the maker's plan without you, and
 the reviewer sees the plan with the result. A [change of the plan](#changing-a-running-plan)
@@ -238,18 +249,18 @@ external check blocks; otherwise you decide. The plan's **External checks not
 required** setting names checks its items do not need to pass (see
 [when checks block completion](work-items.md#when-checks-block-completion)).
 You still decide questions and blockers from the agents, the plan's total, the
-planner's proposal, and changes the reviewers asked for on a review item.
+goal page, and changes the reviewers asked for on a review item.
 
 In a Careful room every plan, approved review and finish comes to you. Changing
 the table does not take back what already waits for you.
 
 **Milestones.** Mark an item as a milestone with what you can try once it is
 accepted: a test environment, a document, a sample. The planner proposes
-milestones too. When a milestone item is accepted, the plan pauses for you;
-items already running go on. Continue the plan, ask the planner for changes, or
-stop it. A milestone reached while the plan is paused is shown when you
-continue. Setting a milestone counts as your change, so a revision keeps the
-item.
+milestones too. When a milestone item is accepted, the room tells you what you can try
+and the work goes on. To comment on it, [ask for a change](#changing-a-running-plan).
+Only a milestone marked **Wait for me** pauses the plan, until you continue or stop it;
+items already running go on. A milestone reached while the plan is paused is shown when you
+continue.
 
 **Decision cards.** Whenever an item or a plan waits for you, it shows a
 decision card above the briefing: what to decide, the options and what each
@@ -266,18 +277,21 @@ room always waits, in a room that accepts reviewed work:
 - **A decision that can be undone takes its default** once the room's time
   passes without an answer: a failed plan, make or review turn runs again (once
   per item; a second failure waits for you; a finish or lead turn, or one you
-  cancelled, always waits), a maker's plan is approved, and the plan continues
-  after a milestone. The card says when and what; the room says when it
-  happens. Accepting work, extending limits, answering questions, a split, the
-  planner's proposal and approvals of actions always wait for you.
+  cancelled, always waits), and a maker's plan is approved. The card says when and
+  what; the room says when it happens. Accepting work, extending limits, answering
+  questions, a split, the goal page, a **Wait for me** milestone and approvals of actions
+  always wait for you.
 
 In a room that asks before it accepts work, a plan does not go on while an item
 waits for you. The defaults still apply; choose **always wait** to keep every
 decision.
 
-**Measures.** The plan shows how many decisions it asked of you (its own pauses
-for you, other than the ones you made, and every stop of its items and planning
-for you), how long it waited for you, and how long the agents worked.
+**When the room asked you and why**, on the plan's page, lists each question. It helps
+you choose better settings next time and is not a score.
+
+**Plans from before 0.4.6** have no reviewer and no goal page. They go on as they were:
+you select their items, and each of their milestones pauses, and continues after the
+room's time.
 
 ## The plan's lead
 
@@ -345,7 +359,8 @@ synauta watch --plan ID
 ```
 
 `work plan` creates a plan whose planner proposes the items for the goal or
-plan document in `FILE`; the title defaults to its first line. With `--plan` and
+plan document in `FILE`; the title defaults to its first line. `--reviewer` chooses
+the plan's reviewer. With `--plan` and
 `--text` it asks the planner for a revision. `work show --plan` lists the plan's
 items in order, with status, outcome, maker and reviewers, dependencies by
 code, and the plan's outcome, briefing and totals. `synauta plan` changes, starts,
@@ -354,13 +369,15 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
 
 ## API
 
-- `POST /v1/rooms/{id}/plans` creates a plan with `title`, `goal` and `items`
-  (work item fields), or with `planner` (`participantId`, and `messageIds` and
-  `attachmentIds` for a plan document) to have the planner propose the items.
+- `POST /v1/rooms/{id}/plans` creates a plan with `title`, `goal` and `planner`
+  (`participantId`, `reviewerId`, and `messageIds` and `attachmentIds` for a plan
+  document). `exploring` compares options first, and `previousPlanId` continues from a
+  completed plan of that kind.
 - `GET /v1/plans/{id}` returns the plan with each item's status, `dependsOn`,
   `independent`, `origin` (`owner`, `planner`, `split` or `lead`), `edited`, `waived`,
   `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
-  `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `acceptsReviewed`,
+  `plannerId`, `reviewerId`, `planningItemId`, `goalPage`, `goalDecisionId`, `confirmed`,
+  `decisions`, `asked`, `briefing`, `totals`, `outcome`, `acceptsReviewed`,
   `decision`, `finalApproval`, `measures`, `leadId`, `leadItems` and `waitingFor`
   (`paused`, `proposal`, `split`, `lead`, `blocked`, `acceptance` or null). Work
   items carry `decision` too.
@@ -371,13 +388,14 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
 - Change items with `POST /v1/plans/{id}/items`,
   `PATCH /v1/plans/{id}/items/{itemId}` (`spec`, `selected`, `dependsOn`,
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
-  `milestone` (text, or null to clear it) can change until the item ends.
+  `milestone` (text, or null to clear it) and `waitForMe` can change until the item ends.
   A plan holds at most 40 items.
 - `POST /v1/plans/{id}/revise` (`note`) asks the planner for a revision, or for a
   change once a reviewed plan's goal is confirmed. A note on an accepted item of
   such a plan (`POST /v1/work/{id}/notes`) does the same. The plan returns its
   `version` and `changes`, and each item `held` while a change makes it wait.
-- `POST /v1/plans/{id}/start` (`itemIds`) selects items and runs the plan.
+- `POST /v1/plans/{id}/start` (`itemIds`) selects items and runs the plan. To confirm
+  the goal, send all items and `goalDecisionId` as `decisionId`.
 - `POST /v1/plans/{id}/control` (`action`: `pause`, `resume`, `stop`, or
   `accept` to complete a plan whose selected items are all completed; otherwise
   `work_plan_not_complete`).
@@ -390,9 +408,9 @@ the participants who can take roles, the plan's items (kept or not) and how
 many more items fit. A planner returns `proposal` (`items`, `briefing`,
 optional `summary`); a maker of a plan item may return `split` (`reason`,
 `items`, `briefing`). Connectors with `plan-lead` can be a plan's lead: a lead
-turn carries `planning` and `lead` (`integration`, `reason`: `accepted`,
-`out_of_rounds` or `owner_answered`, and `itemTitle`), and returns `lead`
-(`summary`, `outputs`, `items`, `guidance`, `ask`, `briefing`).
+turn carries `planning` and `lead` (`reason`: `stopped`, `stopped_again`,
+`items_together` or `budget`, and `items`), and returns `lead` (`summary`, `adjust`,
+`planChange`, `briefing`) or a `question` with ready answers.
 
 Connectors with `plan-changes` receive `planChange` in a turn of a confirmed plan:
 the plan's `version`, and `use`. With `ask`, any result but `question` can carry

@@ -113,8 +113,8 @@ This is a cooperative workflow boundary. Synauta neither executes the action nor
 semantically verifies every parameter of an arbitrary external tool. The existing
 agent must enforce the declared bounds, honor the outcome and retain its own
 harness permissions. Synauta does not replace that harness or intercept unrelated
-tools. Notifications are a separate pending slice; this preview does not send
-approval email or webhook messages.
+tools. Email and webhook messages about waiting approvals are described
+[below](#daily-digest-and-notifications-development-preview).
 
 ## Peer reviews and decision records
 

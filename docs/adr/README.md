@@ -1,6 +1,6 @@
 # Architecture decision register
 
-Updated: 2026-12-22.
+Updated: 2027-01-01.
 
 Each numbered ADR has one canonical identifier. A reserved number is not an
 accepted decision or an implementation commitment. Read each document's status
@@ -29,7 +29,7 @@ and superseding references; older records are not automatically current guidance
 | ADR-0021 | [Live browser operation](0021-live-browser-operation.md) (see review gate) |
 | ADR-0022 | [Protected browser dispatch](0022-protected-browser-dispatch.md) (draft, pending separate security review) |
 | ADR-0023 | [MCP delegated access](0023-mcp-delegated-access.md) |
-| ADR-0024 | [Reviewed plans, a lead for the work, and one authorization table](0024-reviewed-plans-lead-authorization.md) (planned for v0.4.6) |
+| ADR-0024 | [Reviewed plans, a lead for the work, and one authorization table](0024-reviewed-plans-lead-authorization.md) (implemented for v0.4.6, not released) |
 
 ## Planned v0.3 numbering
 
