@@ -6,7 +6,7 @@ import { api, ApiError, errorText } from './api.js';
 type Target = Extract<AdvisorInput, {op: 'ask'}>['target'];
 type Thread = Advice['conversations'][number];
 type Names = Map<string, string>;
-type Props = {roomId: string} & (
+type Props = {roomId: string; /** The disclosure's name, in the card's language. */ label?: string} & (
   | {kind: Target['kind']; id: string; history?: boolean; explain?: boolean}
   | {kind: 'room'; id?: never; history?: never; explain?: never}
   | {kind: 'history'; id?: never; history?: never; explain?: never}
@@ -39,7 +39,7 @@ export function Discussion({thread, names}: {thread: Thread; names: Names}) {
  * Keep all advisor activity independent of the enclosing decision's form and busy state. */
 export function Advisor(props: Props) {
   const [open, setOpen] = useState(false);
-  const label = props.kind === 'room' ? 'Room advisor' : props.kind === 'history' || props.history ? 'Advisor history' : props.explain ? 'Ask this agent' : 'Ask an advisor';
+  const label = props.label ?? (props.kind === 'room' ? 'Room advisor' : props.kind === 'history' || props.history ? 'Advisor history' : props.explain ? 'Ask this agent' : 'Ask an advisor');
   return <details className="advisor" onToggle={e => {
     setOpen(e.currentTarget.open);
     if (e.currentTarget.open && props.kind !== 'room' && props.kind !== 'history' && !props.history && window.matchMedia('(max-width: 650px)').matches) {

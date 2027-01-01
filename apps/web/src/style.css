@@ -309,7 +309,10 @@
 .authorization{border:1px solid var(--line);border-radius:10px;padding:.75rem;margin:0;min-width:0}
 .authorization ul,.authorization-exceptions ul{list-style:none;margin:0;padding:0}
 .authorization li{display:grid;grid-template-columns:minmax(0,1fr) 13rem;gap:.2rem .75rem;align-items:center;padding:.6rem 0;border-top:1px solid var(--line)}
-.authorization li small{grid-column:1/-1;line-height:1.4}.authorization select{min-height:44px;width:100%;min-width:0}
+.authorization li small{grid-column:1/-1;line-height:1.4}
+.authorization-mark{display:inline-block;font-size:.75rem;font-weight:700;border:1px solid #cad6dd;border-radius:4px;padding:0 .35rem;margin-right:.4rem;color:var(--ink);white-space:nowrap}
+.authorization-marks{margin:0 0 .5rem;font-size:.8125rem;display:grid;gap:.3rem}.authorization-marks div{display:flex;gap:.4rem;align-items:baseline}.authorization-marks dt{flex-shrink:0}.authorization-marks dd{margin:0;color:var(--muted);min-width:0}
+.step-risk{border:1px solid #e7c9c3;background:#fff9f7;color:var(--danger);border-radius:8px;padding:.5rem .7rem;overflow-wrap:anywhere}.authorization select{min-height:44px;width:100%;min-width:0}
 .authorization-exceptions{padding:0 1.25rem 1.25rem}.authorization-exceptions .settings-form{padding:.5rem 0 0}.authorization-exceptions li{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:.6rem 0}.authorization-exceptions li small{display:block}.authorization-exceptions li span{min-width:0;overflow-wrap:anywhere}
 @media (max-width:600px){.authorization li{grid-template-columns:minmax(0,1fr)}}
 .owner-action{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
