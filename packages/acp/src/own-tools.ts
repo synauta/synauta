@@ -5,7 +5,7 @@ import {basename,relative} from 'node:path';
 import type {RequestPermissionRequest, RequestPermissionResponse} from '@agentclientprotocol/sdk';
 import {ProjectCommand, type StepFacts} from '@synauta/contracts';
 import {current, ordinaryPath, type Copy} from './item-copy.js';
-import {localCommand, type HookFolder} from './local-commands.js';
+import {localCommand, type Git} from './local-commands.js';
 
 import type { AgentConfig } from './config.js';
 
@@ -87,7 +87,7 @@ export function codexStart(call:RequestPermissionRequest['toolCall'], cwd:string
 
 /** Recognize actions even on programs which cannot prove scope. Never authorize from
  * title, explanation, display truncation, model-provided cwd or rawInput flags. */
-export async function inspectStep(params: RequestPermissionRequest, copy?: Copy, source?: string, start?: string, hookFolder?: HookFolder): Promise<StepFacts> {
+export async function inspectStep(params: RequestPermissionRequest, copy?: Copy, source?: string, start?: string, git?: Git): Promise<StepFacts> {
   const call = params.toolCall, input = record(call.rawInput);
   const command = text(input.command), args = record(input.arguments);
   const path = source==='codex' ? text(call.locations?.[0]?.path) : source==='hermes' ? text(args.path) : text(input.file_path) || text(input.path);
@@ -118,7 +118,7 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy,
       /^\/[\w./-]+$/.test(copy.root) && start===undefined && !call.locations?.length &&
       Object.keys(input).every(k=>k==='command'||k==='description'||source==='claude'&&k==='timeout') && (call.content ?? []).every(c=>c.type==='content'&&c.content.type==='text')) {
     if (ProjectCommand.safeParse(allowed).success) return {...facts,kind:'command',target:allowed,proof:{...proof,rule:'command'}};
-    if (await localCommand(copy,allowed,hookFolder).catch(()=>false)) return {...facts,kind:'command',target:plain(allowed,300) ?? 'local command',proof:{...proof,rule:'local'}};
+    if (await localCommand(copy,allowed,git).catch(()=>false)) return {...facts,kind:'command',target:plain(allowed,300) ?? 'local command',proof:{...proof,rule:'local'}};
   }
   if (source==='codex' && call.kind==='execute' && input.cwd===copy.root && (start===undefined || start===command) && ProjectCommand.safeParse(command).success &&
       !call.content?.length && !call.locations?.length && !call._meta && Object.keys(input).every(k=>k==='command'||k==='cwd'))

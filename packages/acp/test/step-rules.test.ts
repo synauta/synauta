@@ -3,11 +3,11 @@ import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {afterAll, beforeAll, expect, it} from 'vitest';
 import type {RequestPermissionRequest} from '@agentclientprotocol/sdk';
 import {stepRows} from '@synauta/contracts';
-import {hookFolder, itemCopy} from '../src/adapter.js';
+import {runGit, itemCopy} from '../src/adapter.js';
 import {type Copy} from '../src/item-copy.js';
 import {inspectStep, codexStart, STEP_SUPPORT} from '../src/own-tools.js';
 
@@ -217,10 +217,10 @@ it('allows the short list of reading and local git commands in the copy, and not
   await mkdir(at('src'));await writeFile(at('src/note.txt'),'old');await writeFile(at('src/sign-in.tsx'),'');
   await mkdir(at('data'));await writeFile(at('data/sign-in.txt'),'synthetic');
   await symlink(outside,at('src/link.txt'));await symlink(temp,at('src/up'));
-  const rule=async(command:string,source='claude')=>(await inspectStep(claudeBash(command),copy,source,undefined,hookFolder)).proof?.rule;
+  const rule=async(command:string,source='claude')=>(await inspectStep(claudeBash(command),copy,source,undefined,runGit)).proof?.rule;
   const message=(body:string)=>`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
   for(const command of ['git status','git status --short','git diff','git diff HEAD -- src/note.txt','git diff --stat','git log --oneline -5','git log -1 --stat --format=%H%n%B','ls','ls -la src','pwd','cat src/note.txt',
-    'grep old src/note.txt','grep -rn "old|new" src','rg -n old src',"rg -g '*.txt' old src | head -20",'git add src/note.txt','git add -- src/gone.txt','git add -A','git commit -m Update',
+    'grep old src/note.txt','grep -rn "old|new" src','rg -n old src',"rg -g '*.txt' old src | head -20",'git add src/note.txt','git add -- src/gone.txt','git commit -m Update',
     'git add src/note.txt && git commit -m "Update: a (small) note; done"',message("Update the note\n\nIt's (now) new."),'git status; git diff','ls -la; rg -n "old" src || grep -rn "old" --exclude-dir=.git src',`cd ${copy.root} && git status && git diff | head -n 50`])
     expect(await rule(command),command).toBe('local');
   for(const command of ['cat ../outside.txt','cat src/link.txt','cat src/up/outside.txt','cat data/sign-in.txt','pnpm test && cat src/note.txt','pnpm test; git status',
@@ -237,4 +237,29 @@ it('allows the short list of reading and local git commands in the copy, and not
   await writeFile(at('src/pre-commit'),'');git('config','core.hooksPath','src');
   expect([await rule('git commit -m Update'),await rule('git status')]).toEqual([undefined,'local']);
   git('config','--unset','core.hooksPath');
+});
+it('asks when a git command or a search would take up sign-in data that the command does not name',async()=>{
+  const copy=await checkout(randomUUID()),at=(path:string)=>join(copy.root,path),git=(...args:string[])=>execFileSync('git',args,{cwd:copy.root});
+  const put=async(path:string,text='synthetic')=>{await mkdir(dirname(at(path)),{recursive:true});await writeFile(at(path),text);};
+  const expectRule=async(rule:string|undefined,...commands:string[])=>{for(const command of commands)
+    expect((await inspectStep(claudeBash(command),copy,'claude',undefined,runGit)).proof?.rule,command).toBe(rule);};
+  await put('src/note.txt');await put('data/sign-in.txt');
+  await expectRule(undefined,'git add data','git add .','git add -A','git add data && git diff --cached');
+  await expectRule('local','git add src','git add src/note.txt && git diff --cached && git commit -m Update','git diff');
+  git('add','data');
+  await expectRule(undefined,'git diff --cached','git diff HEAD','git diff data','git commit -m Update','git commit -am Update');
+  await expectRule('local','git status','git diff src/note.txt','git diff --cached -- src');
+  git('rm','-rfq','--cached','data');await rm(at('data'),{recursive:true});
+  await expectRule('local','git add -A && git commit -m Update');
+  await put('src/node_modules/sign-in.txt');
+  await expectRule(undefined,'grep -rn synthetic src','rg synthetic src',"rg -g '*.txt' synthetic src");
+  await expectRule('local','grep -rn --exclude-dir=node_modules synthetic src','grep synthetic src/note.txt');
+  await put('.gitignore','node_modules/\n');
+  await expectRule('local','rg synthetic','rg synthetic src');
+  await expectRule(undefined,'grep -rn synthetic src',"rg -g '*.txt' synthetic src",'rg synthetic src/node_modules');
+  await rm(at('src/node_modules'),{recursive:true});
+  for(const path of ['src/secrets/live.txt','src/auth.json']){await put(path);await expectRule(undefined,'rg synthetic','grep -r synthetic src','git add src');await rm(at(path));}
+  await put('.env.local');
+  await expectRule('local','rg synthetic');await expectRule(undefined,'grep -r synthetic .',"rg -g '.env*' synthetic");
+  await put('.gitignore','!.env.local\n');await expectRule(undefined,'rg synthetic');
 });

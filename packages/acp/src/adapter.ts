@@ -31,7 +31,7 @@ import { wentOn, type WaitingStep } from './waiting-steps.js';
 import { GROK_PLAN_METHODS, MAX_DECLINES, declinedPrompt, planAnswer, planPermission, planRequest } from './grok.js';
 
 const git = promisify(execFile);
-export const hookFolder = async (root: string) => resolve(root, (await git('git', ['rev-parse','--git-path','hooks'], {cwd:root, timeout:5000})).stdout.trim());
+export const runGit = async (root: string, ...args: string[]) => (await git('git', args, {cwd:root, timeout:5000})).stdout;
 /** Only a connector-created checkout can be an item root. Never adopt an existing directory.
  * Keep pins in private state and the copies outside it (also outside the shared checkout). */
 export async function itemCopy(state: string, source: string, room: string, binding: string, item: string): Promise<Copy> {
@@ -162,7 +162,7 @@ export class AcpExecutor implements Executor {
       return cancelled;
     }
     const detail = display.detail.slice(0, APPROVAL_DETAIL_LIMIT);
-    const inspect = () => inspectStep(params,active.copy,active.source,active.starts?.get(params.toolCall.toolCallId),hookFolder);
+    const inspect = () => inspectStep(params,active.copy,active.source,active.starts?.get(params.toolCall.toolCallId),runGit);
     const facts = active.rules ? await inspect() : undefined;
     const waiting = async () => {
       await active.report({state: 'awaiting_permission', summary: 'Waiting for your approval in Synauta.'});
