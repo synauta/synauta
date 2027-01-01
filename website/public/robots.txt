@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://synauta.ai/sitemap.xml

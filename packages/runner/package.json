@@ -1,0 +1,20 @@
+{
+  "name": "@synauta/runner",
+  "version": "0.4.6",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@synauta/contracts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "exports": "./dist/main.js",
+  "license": "AGPL-3.0-only"
+}

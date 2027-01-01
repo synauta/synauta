@@ -1,0 +1,1 @@
+ALTER TABLE "governance_sources" ADD COLUMN "poll_fence" uuid;

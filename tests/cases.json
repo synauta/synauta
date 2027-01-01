@@ -1,0 +1,317 @@
+[
+  {
+    "name": "empty planning project",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": true
+  },
+  {
+    "name": "null",
+    "config": null,
+    "valid": false
+  },
+  {
+    "name": "array",
+    "config": [],
+    "valid": false
+  },
+  {
+    "name": "string",
+    "config": "test",
+    "valid": false
+  },
+  {
+    "name": "missing schemaVersion",
+    "config": {
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "missing name",
+    "config": {
+      "schemaVersion": 1,
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "missing goal",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "missing agents",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标"
+    },
+    "valid": false
+  },
+  {
+    "name": "wrong version",
+    "config": {
+      "schemaVersion": 2,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "boolean version",
+    "config": {
+      "schemaVersion": true,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "uppercase name",
+    "config": {
+      "schemaVersion": 1,
+      "name": "Demo",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "trailing newline",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo\n",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "long name",
+    "config": {
+      "schemaVersion": 1,
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "goal": "共同目标",
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown key",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [],
+      "goals": []
+    },
+    "valid": false
+  },
+  {
+    "name": "wrong goal type",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": [],
+      "agents": []
+    },
+    "valid": false
+  },
+  {
+    "name": "wrong agents type",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": {}
+    },
+    "valid": false
+  },
+  {
+    "name": "valid agents",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "reviewer",
+          "command": [
+            "agent",
+            "--prompt",
+            ""
+          ],
+          "role": "Reviewer"
+        }
+      ]
+    },
+    "valid": true
+  },
+  {
+    "name": "duplicate IDs",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": [
+            "agent"
+          ]
+        },
+        {
+          "id": "a",
+          "command": [
+            "other"
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid agent",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        null
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "shell string",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": "agent --run"
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "blank executable",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": [
+            " "
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "empty command",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": []
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "nonstring argument",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": [
+            "agent",
+            1
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "invalid agent ID",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": [],
+          "command": [
+            "agent"
+          ]
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown agent key",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": [
+            "agent"
+          ],
+          "roles": []
+        }
+      ]
+    },
+    "valid": false
+  },
+  {
+    "name": "blank role",
+    "config": {
+      "schemaVersion": 1,
+      "name": "demo",
+      "goal": "共同目标",
+      "agents": [
+        {
+          "id": "a",
+          "command": [
+            "agent"
+          ],
+          "role": " "
+        }
+      ]
+    },
+    "valid": false
+  }
+]

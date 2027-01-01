@@ -1,0 +1,1 @@
+ALTER TABLE "participant_templates" ADD COLUMN "browser" jsonb;

@@ -1,0 +1,23 @@
+{
+  "name": "@synauta/rooms-cli",
+  "version": "0.4.6",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "bin": {
+    "synauta-rooms": "dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@synauta/acp": "workspace:*",
+    "@synauta/contracts": "workspace:*",
+    "@synauta/runner": "workspace:*"
+  },
+  "license": "AGPL-3.0-only"
+}

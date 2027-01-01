@@ -1,0 +1,38 @@
+{
+  "name": "@synauta/server",
+  "version": "0.4.6",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "migrations",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node assistant-sources.mjs && tsc -b",
+    "dev": "node assistant-sources.mjs && tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx src/migrate.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@hono/zod-openapi": "1.6.3",
+    "@js-temporal/polyfill": "0.5.1",
+    "@synauta/contracts": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23",
+    "ipaddr.js": "1.9.1",
+    "openid-client": "6.9.1",
+    "pg": "8.23.1",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
+    "drizzle-kit": "0.31.11"
+  },
+  "license": "AGPL-3.0-only"
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "rooms" ADD COLUMN "standing_grants" jsonb DEFAULT '[]'::jsonb NOT NULL;

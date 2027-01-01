@@ -1,0 +1,1 @@
+ALTER TABLE "rooms" ADD COLUMN "rules_template" text;

@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+:root{--pf-v5-global--FontFamily--text:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--pf-v5-global--FontFamily--heading:var(--pf-v5-global--FontFamily--text);--pf-v5-global--primary-color--100:#087f72;--pf-v5-global--primary-color--200:#066d62;--pf-v5-global--link--Color:#087f72;--pf-v5-global--link--Color--hover:#066d62;--pf-v5-global--active-color--100:#087f72;--pf-v5-global--BackgroundColor--200:#f6fbfa;--pf-v5-global--Color--100:#142530}
+.pf-v5-c-page__header{background:#14212b;border-bottom:1px solid #25443f}
+.pf-v5-c-page__header-brand .pf-v5-c-brand{width:170px;height:auto;max-height:44px}
+.pf-v5-c-page__sidebar{background:#14212b}
+.pf-v5-c-nav__link.pf-m-current{border-left-color:#91c2b8;background:#25443f}
+.pf-v5-c-button{border-radius:8px}
+.pf-v5-c-button.pf-m-link{color:#087f72}
+.pf-v5-c-button.pf-m-link:hover{color:#066d62}
+.pf-v5-c-nav__link.pf-m-current::after{border-color:#91c2b8}
+.pf-v5-c-title{letter-spacing:-.025em;color:#142530}
+.pf-v5-c-form-control{border-radius:8px}
+.pf-v5-c-page__main-section{background:#f6fbfa}
+.pf-v5-c-card{border:1px solid #dce6e6;border-radius:12px;box-shadow:none}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #91c2b8;outline-offset:3px}
