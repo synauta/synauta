@@ -92,9 +92,9 @@ Released as 0.4.5 on 2026-12-30. See the [plan](specs/v0.4.5-plan.md), the [acce
 - Permission requests that can lapse and be asked again, and personal sign-in links that only the owner can open.
 - Milestones written to a room's Contitext project, templates edited without a release, and rooms set up from the command line.
 
-## v0.4.6 implemented, not released
+## v0.4.6 released: reviewed plans, and one table for what a room may do
 
-On `next` since 2027-01-01. A release is a separate decision of the owner. See the [plan](specs/v0.4.6-plan.md), the [acceptance record](verification/v0.4.6-acceptance.md) with its open points, and the [changelog](../CHANGELOG.md).
+Released as 0.4.6 on 2027-01-01. See the [plan](specs/v0.4.6-plan.md), the [acceptance record](verification/v0.4.6-acceptance.md) with its open points, and the [changelog](../CHANGELOG.md).
 
 - One table for what a room may do by itself, and permission cards in plain words.
 - Plans made by one agent and reviewed by another, a goal page that the owner confirms, and reviewed changes while a plan runs.

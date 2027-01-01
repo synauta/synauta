@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.6 — 2027-01-01
 
 Back up the database before this upgrade: going back to 0.4.5 needs that backup.
+Upgrade the server first, then the connectors. 0.4.x connectors keep working
+with this server without a new approval. Entries marked *(0.4.6 connectors)*
+need the new version on that computer.
 
 - Room settings and the new room form have one table of what a room may do by
   itself: Automatic, Ask me or Not allowed for 12 kinds of action, with the
@@ -48,6 +51,20 @@ Back up the database before this upgrade: going back to 0.4.5 needs that backup.
 - A room template can suggest an authorization level. It applies only after you confirm it.
 - `--asks` is gone from `synauta work plan` and `synauta plan edit`. 0.4.5
   connectors keep working and use no standing approvals.
+
+### Known limits
+
+- Not tested: a real plan from its goal page to its result without help, a choice
+  with changing wishes, and notifications and permission cards on a real phone.
+- Codex works in its own sandbox and Hermes asks only before file changes.
+  Synauta does not see most of their steps, including reads outside the item's copy.
+- Files in the `.github` folder of an item's copy count as ordinary files, so an
+  agent can change a workflow there without a question. Look at such changes before
+  they are merged.
+- Merges with the same content and pending checks are verified only for public
+  GitHub repositories.
+
+See the [acceptance record](docs/verification/v0.4.6-acceptance.md).
 
 ## 0.4.5 — 2026-12-30
 
