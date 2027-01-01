@@ -16,6 +16,9 @@ const request = (method, params) => new Promise(resolve => {const id=++next;pend
 const update = (sessionId, update) => write({method:'session/update',params:{sessionId,update}});
 const text = (sessionId, text) => update(sessionId,{sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
 const tick = () => new Promise(resolve=>setTimeout(resolve,80));
+// A permission mode as the three programs report it: --mode=OPTION:VALUE, and --keeps-mode for one that does not change it.
+let mode = process.argv.find(a=>a.startsWith('--mode='))?.slice(7).split(':');
+const modes = () => mode ? {configOptions:[{id:mode[0],name:'Mode',type:'select',currentValue:mode[1],options:[]}]} : {};
 const lock = process.argv[2]+'.lock';
 async function acquire() {
   if(!process.argv.includes('--serial'))return;
@@ -64,8 +67,12 @@ async function handle(message) {
     const transport=new StdioClientTransport({command:tool.command,args:tool.args,env:Object.fromEntries(tool.env.map(({name,value})=>[name,value]))});
     await client.connect(transport);
     sessions.set(sessionId,{client,transport,prompt:null});
-    await record({type:'session',method,sessionId,cwd:params.cwd});
-    write({id,result:{sessionId}});
+    await record({type:'session',method,sessionId,cwd:params.cwd,meta:params._meta});
+    write({id,result:{sessionId,...modes()}});
+  } else if(method==='session/set_config_option') {
+    await record({type:'mode',option:params.configId,value:params.value});
+    if(!process.argv.includes('--keeps-mode'))mode=[params.configId,params.value];
+    write({id,result:modes()});
   } else if(method==='session/prompt') {
     if(process.argv.includes('--skip-mcp')) {await record({type:'unexpected-prompt'});return;}
     const session=sessions.get(params.sessionId);session.prompt=id;
@@ -222,6 +229,11 @@ async function handle(message) {
         await record({type:'asked',decision});
       }
       text(params.sessionId,'Asked.');
+    } else if(requested.includes('fixture:two-steps')) {
+      // Claude Code asks for several steps at once.
+      const ask=id=>request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:id,title:id},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
+      const answers=await Promise.all([ask('first'),ask('second')]);
+      text(params.sessionId,answers.map(a=>a.outcome.optionId).join());
     } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const signIn={tool:'Example',flow:'device',url:'https://example.com/private-marker',code:'ZXCV-5678'};
