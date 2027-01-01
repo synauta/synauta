@@ -13,7 +13,7 @@ import { WORK_LIMIT_DEFAULTS, PairingPolled, DeviceRequestCreate, DeviceRequestC
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
 import { agentEnvironment, privateValues, stateEnvironment } from './environment.js';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
-import { AcpExecutor, hermesTimeout } from './adapter.js';
+import { AcpExecutor, hermesTimeout, UNCONFIRMED } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
 // A `synauta connect` request, approved in a signed-in browser. Only the credential's hash leaves this computer.
@@ -384,6 +384,7 @@ export async function checkSetup(file: string) {
     console.info('Checking each agent with one work reply and, where capacity allows, one read-only advice reply. Both can use your allowance.');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
     const failed = await checkReplies(config, executor, cancelled.signal, {report: reportReplies(config)});
+    for (const agent of config.agents) if (executor.unconfirmed.has(agent.instanceId)) console.info(`${agent.setup?.name ?? basename(agent.command)}: ${UNCONFIRMED}`);
     if (failed) console.info(`The connection is saved and the working agents are available. After fixing the above, check again with: ${commandName()} acp check --reply --config ${quoteArgument(file)}`);
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
@@ -518,7 +519,7 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
       agents.forEach(describeAgent);
       console.info('Agents using the same program on this computer share its account and usage limits. Synauta stores only its own connection credential. Rename agents later in Synauta.');
       const approvals = options.approvals ?? prior?.approvals ?? 'synauta';
-      if (approvals === 'synauta') for (const message of Object.values(STEP_SUPPORT)) console.info(message);
+      if (approvals === 'synauta') for (const message of [...Object.values(STEP_SUPPORT), 'Synauta recognises possible sign-in data by file and folder names, not by content.']) console.info(message);
       console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
       directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,prior && existing?.agent ? {agent:existing.agent,directory:dirname(existing.file)} : null);
     }
