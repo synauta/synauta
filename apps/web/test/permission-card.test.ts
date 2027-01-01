@@ -151,16 +151,14 @@ it('names the risk at the top in words, and then Allow once is not the main butt
   const top = (text: string) => text.slice(0, text.indexOf('waits for you'));
   const cases: [StepApproval, string][] = [[risky, 'It deletes something. It cannot be undone.'], [unrecognised, 'Synauta does not recognise this step.'],
     [{...command, facts: {...facts, kind: 'edit', reversible: false}}, 'It cannot be undone.'], [{...command, facts: {...facts, kind: 'send'}}, 'It sends a message or publishes.'],
-    [{...command, facts: {...facts, kind: 'permissions'}}, 'It changes permissions.'], [step('s8', 'i1'), 'Synauta does not recognise this step.']];
+    [{...command, facts: {...facts, kind: 'permissions'}}, 'It changes permissions.'], [step('s8', 'i1'), 'Synauta does not recognise this step.'],
+    [{...command, facts: {...facts, kind: 'push'}}, 'It pushes to a branch that others use.'], [{...command, facts: {...facts, kind: 'install'}}, 'It installs a package whose code can then run here.']];
   for (const [item, said] of cases) {
     const text = card(item);
     expect(top(text)).toContain('Risky step.'); expect(top(text)).toContain(said);
     expect(text).toMatch(/<button[^>]*class="danger-outline"[^>]*>Allow once</); expect(text).not.toMatch(/class="primary"[^>]*>Allow once/);
   }
-  for (const item of [command, {...command, facts: {...facts, kind: 'push' as const}}]) {
-    const text = card(item);
-    expect(text).not.toContain('Risky step'); expect(text).toMatch(/class="primary"[^>]*>Allow once</);
-  }
+  expect(card(command)).not.toContain('Risky step'); expect(card(command)).toMatch(/class="primary"[^>]*>Allow once</);
   expect(card({...risky, language: 'zh-CN'})).toMatch(/有风险的步骤。.*它会删除东西。它无法撤销。.*等你决定.*class="danger-outline"[^>]*>允许一次</s);
 });
 it('says in the card’s language when an answer came too late or may not have arrived', () => {
