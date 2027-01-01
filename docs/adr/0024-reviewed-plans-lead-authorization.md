@@ -1,7 +1,7 @@
 # ADR-0024: Reviewed plans, a lead for the work, and one authorization table
 
 Status: Approved by the owner on 2026-12-29 and implemented on `next` for
-[v0.4.6](../specs/v0.4.6-plan.md), which is not released. What was tested and what is open
+[v0.4.6](../specs/v0.4.6-plan.md), released on 2027-01-01. What was tested and what is open
 is in the [acceptance record](../verification/v0.4.6-acceptance.md).
 
 Supersedes what [ADR-0020](0020-room-decision-model.md) says about the lead. The rest of

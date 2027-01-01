@@ -154,7 +154,7 @@ The web app no longer creates setup commands, and `synauta acp setup --server UR
 
 ## Upgrade to 0.4.6
 
-0.4.6 is not released yet. Back up the database first: going back to 0.4.5 needs that
+Back up the database first: going back to 0.4.5 needs that
 backup. Let running turns finish, upgrade the server, then the connectors.
 
 **Existing rooms are not loosened.** The delegation switches, standing approvals and a
