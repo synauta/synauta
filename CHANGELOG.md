@@ -19,8 +19,33 @@ Back up the database before this upgrade: going back to 0.4.5 needs that backup.
   it before.
 - The upgrade allows nothing new. Rooms keep what was automatic where the table
   can say it exactly, and otherwise ask: approved reviews outside a plan that ran
-  at milestones, a maker's plan outside such a plan, splits, and retries in rooms
-  where delegation was off. Choose a level in room settings to change this.
+  at milestones, a maker's plan outside such a plan, splits, and every automatic
+  retry, extension and replacement of an agent. Choose a level in room settings to
+  change this. See [Upgrade to 0.4.6](docs/upgrading.md#upgrade-to-046).
+- Permission cards say in plain words, in English or Chinese, what the agent says, what
+  Synauta found, what could go wrong and what refusing leads to. For a repository's test
+  or build command, one answer can cover the work item or the room. **What you allowed**
+  in room settings lists these answers, and you can withdraw them.
+- Ordinary steps in an item's own copy run without a question and are in the item's
+  history. Claude Code starts work items in its asking mode, without a change to its own
+  settings *(0.4.6 connectors)*. Codex works in its own sandbox and Hermes asks only before
+  file changes, so Synauta does not see most of their steps. Setup says what each program
+  asks about.
+- A plan has a maker and a different reviewer. You confirm one goal page before work
+  starts, or compare options first. A plan without a planner is no longer offered
+  *(0.4.6 connectors)*.
+- A running plan changes through a small review. Only the affected items wait, and a change
+  of the goal, the budget or what the goal page promises comes to you.
+- A milestone no longer stops a new plan unless it is marked **Wait for me**.
+- Rules settle a busy reviewer, a failed turn, a used-up limit, pending GitHub Actions
+  checks and a merge with the same content. For the last two the server reads GitHub's
+  public API, without credentials.
+- A plan's lead is woken only when no rule settles a stop. It adjusts how the work runs,
+  asks for a plan change or asks you. It replaces the experimental lead, which added items
+  and merged work.
+- Email and webhook notifications cover every decision that waits for you, with the
+  recommendation and what happens without an answer.
+- A room template can suggest an authorization level. It applies only after you confirm it.
 - `--asks` is gone from `synauta work plan` and `synauta plan edit`. 0.4.5
   connectors keep working and use no standing approvals.
 
@@ -581,7 +606,7 @@ lacks one. 0.3 connectors are warned, and 0.1 and 0.2 connectors are refused
   an agent that integrates each accepted item as the plan says, turns review
   findings into new items, settles an item that runs out of rounds once, and
   asks the owner only what only the owner can decide. Needs connectors with the new `plan-lead` feature. See
-  [the plan's lead](docs/work-plans.md#the-plans-lead-experimental) and
+  [the plan's lead](docs/work-plans.md#the-plans-lead) and
   [ADR-0020](docs/adr/0020-room-decision-model.md).
 
 ### Briefings for the owner
