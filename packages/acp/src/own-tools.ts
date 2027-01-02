@@ -40,7 +40,7 @@ function calledTool(kind: string | undefined, call: RequestPermissionRequest['to
  * so there a server that the computer's owner configured under this same name cannot be told apart.
  */
 export function allowOwnTool(agent: AgentConfig, params: RequestPermissionRequest): RequestPermissionResponse | null {
-  const tool = calledTool(agent.setup?.kind, params.toolCall);
+  const tool = calledTool(program(agent), params.toolCall);
   if (!tool || !ROOM_TOOLS.some(name => tool.name === tool.prefix + name)) return null;
   const matches = params.options.filter(option => option.kind === 'allow_once');
   const once = matches.length === 1 && new Set(params.options.map(o=>o.optionId)).size===params.options.length && matches[0];
@@ -54,8 +54,9 @@ export const STEP_SUPPORT = {
   grok: 'Grok Build decides itself which steps ask. Each step that it asks about goes to you, because Synauta knows no verified file or command request format.',
   custom: 'Synauta cannot tell which steps a custom program asks about. Each step that it asks about goes to you, because its request format is unknown.',
 };
-export const program = (agent:AgentConfig) => agent.setup?.kind ?? agent.harness?.kind ??
-  (basename(agent.command)==='hermes' ? 'hermes' : 'custom');
+/** Connections set up by an older version have no `setup`, and some no `harness`: there the command tells the program. */
+const COMMANDS: Record<string,'claude'|'codex'|'hermes'> = {'claude-agent-acp':'claude', 'codex-acp':'codex', hermes:'hermes'};
+export const program = (agent:AgentConfig) => agent.setup?.kind ?? agent.harness?.kind ?? COMMANDS[basename(agent.command)] ?? 'custom';
 type Kind = StepFacts['kind'];
 function action(command: string): Kind {
   // Never label a compound shell expression by its first operation.
