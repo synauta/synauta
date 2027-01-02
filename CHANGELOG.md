@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Claude Code on a computer that was connected with an older version no longer asks the owner before it uses Synauta's own room tools. In 0.4.6 such an agent stopped at its first progress report until the owner answered.
+
 ## 0.4.6 — 2027-01-01
 
 Back up the database before this upgrade: going back to 0.4.5 needs that backup.

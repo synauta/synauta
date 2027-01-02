@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import {STEP_SUPPORT} from './own-tools.js';
+import {program, STEP_SUPPORT} from './own-tools.js';
 import { describeBrowser, detectBrowser, type FoundBrowser } from './browser.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -452,7 +452,7 @@ export function agentFix(kind: 'claude' | 'codex' | 'grok' | undefined, executab
 export function savedAgents(config: AcpConfig, machine: string): SelectedAgent[] {
   const saved: SelectedAgent[] = [];
   for (const agent of config.agents) {
-    const kind = agent.setup?.kind ?? agent.harness?.kind ?? (basename(agent.command) === 'hermes' ? 'hermes' : 'custom');
+    const kind = program(agent);
     const name = agent.setup?.name ?? agentName(machine,kind,saved.map(a => a.name));
     saved.push({name,kind,config:agent});
   }

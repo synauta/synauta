@@ -22,13 +22,21 @@ const grok = (tool: string, input: object = {}) => ({title: tool, rawInput: {var
 /** As Claude Code's ACP adapter sends it: the input is the model's, the tool name and server are the program's. */
 const claude = (tool: string, input: object = {}, mcpServer: object | undefined = {name: 'synauta_room', source: 'dynamic'}) => ({title: tool, rawInput: input, _meta: {claudeCode: {toolName: tool, ...mcpServer && {mcpServer}}}});
 const decide = (kind: string | undefined, toolCall: object, choices: object[] = options) =>
-  allowOwnTool({setup: kind && {kind}} as never, {sessionId: 's', toolCall: {toolCallId: 'a', ...toolCall}, options: choices} as never);
+  allowOwnTool({command: '/opt/bin/program', setup: kind && {kind}} as never, {sessionId: 's', toolCall: {toolCallId: 'a', ...toolCall}, options: choices} as never);
 
 it('allows every room tool once for the programs that name it', () => {
   for (const tool of ROOM_TOOLS) {
     expect(decide('grok', grok('synauta_room__' + tool))).toEqual(allowed);
     expect(decide('claude', claude('mcp__synauta_room__' + tool))).toEqual(allowed);
   }
+});
+it('recognizes Claude Code on a connection set up by an older version', () => {
+  const call = {...claude('mcp__synauta_room__report_work_status'), toolCallId: 'a'};
+  const ask = (agent: object) => allowOwnTool(agent as never, {sessionId: 's', toolCall: call, options} as never);
+  expect(ask({command: '/opt/bin/claude-agent-acp', harness: {kind: 'claude', executable: '/opt/bin/claude'}})).toEqual(allowed);
+  expect(ask({command: '/opt/bin/claude-agent-acp'})).toEqual(allowed);
+  expect(ask({command: '/opt/bin/codex-acp'})).toBeNull();
+  expect(ask({command: '/opt/bin/other-program'})).toBeNull();
 });
 it('asks for everything else', () => {
   const name = 'synauta_room__submit_turn_result', full = 'mcp__' + name;
